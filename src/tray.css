@@ -1,0 +1,224 @@
+/* 托盘弹窗：透明底板上的小卡片，配色/圆角/字体与主窗口 style.css 保持一致 */
+:root {
+  --bg: #0b0d12;
+  --line: rgba(255, 255, 255, 0.07);
+  --line-strong: rgba(255, 255, 255, 0.12);
+  --text: #eef1f7;
+  --muted: #8a93a6;
+  --faint: #5d6678;
+  --accent: #5b8cff;
+  --green: #34d399;
+  --amber: #fbbf24;
+  --red: #f87171;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+  width: 100%; height: 100%;
+  background: transparent;
+  color: var(--text);
+  font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  overflow: hidden;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+button { font-family: inherit; color: inherit; border: none; background: none; cursor: pointer; }
+
+#card {
+  width: 100%; height: 100%;
+  background: linear-gradient(180deg, #161a23 0%, #12151d 100%);
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  overflow: hidden;
+  position: relative;
+}
+
+.view { position: absolute; inset: 0; display: none; }
+body[data-mode="hover"] #hoverView { display: flex; }
+body[data-mode="menu"] #menuView { display: flex; }
+
+/* ---------------- 悬停卡片 ---------------- */
+#hoverView {
+  flex-direction: column;
+  align-items: center;
+  padding: 10px 10px 10px;
+  cursor: pointer;
+}
+.h-top { display: flex; align-items: center; justify-content: center; gap: 6px; }
+.h-dot { width: 6px; height: 6px; border-radius: 50%; background: #6b7280; flex: 0 0 6px; transition: all 0.2s; }
+.h-dot.on { background: var(--green); box-shadow: 0 0 8px rgba(52, 211, 153, 0.8); }
+.h-dot.busy { background: var(--amber); }
+.h-state { font-size: 12.5px; font-weight: 650; color: #c9d2e3; }
+.h-dot.on + .h-state { color: #eaf1ff; }
+.h-node {
+  margin-top: 5px;
+  max-width: 100%;
+  font-size: 12px; font-weight: 600; color: #dbe2f0;
+  text-align: center;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* 白名单 / 代理规则胶囊：与主窗口首页 hero 的胶囊同一套配色 */
+.h-pills {
+  margin-top: 7px;
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  max-width: 100%;
+}
+.h-pill {
+  font-size: 10.5px; font-weight: 600; line-height: 1.2;
+  padding: 3px 9px; border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.h-pill.green { color: #86efac; background: rgba(52, 211, 153, 0.12); border-color: rgba(52, 211, 153, 0.3); }
+.h-pill.blue { color: #93c5fd; background: rgba(91, 140, 255, 0.15); border-color: rgba(91, 140, 255, 0.35); }
+.h-pill.purple { color: #c4b5fd; background: rgba(139, 92, 246, 0.13); border-color: rgba(139, 92, 246, 0.32); }
+.h-pill.yellow { color: #fde68a; background: rgba(251, 191, 36, 0.12); border-color: rgba(251, 191, 36, 0.32); }
+.h-pill.gray { color: #a3acbd; background: rgba(255, 255, 255, 0.05); border-color: rgba(255, 255, 255, 0.1); }
+
+.speed {
+  margin-top: 9px;
+  width: 100%;
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 5px 8px; border-radius: 10px;
+  background: rgba(255, 255, 255, 0.035); border: 1px solid var(--line);
+}
+.sp-col { flex: 1 1 0; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 4px; }
+.sp-val {
+  font-size: 11.5px; font-weight: 600; color: var(--muted);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.connected .sp-val { color: #dbe6ff; }
+.sp-sep { width: 1px; height: 15px; flex: 0 0 1px; background: var(--line-strong); }
+
+/* ---------------- 右键菜单 ---------------- */
+.menu-view {
+  flex-direction: column;
+  padding: 6px;
+  gap: 1px;
+}
+.m-item {
+  height: 26px; flex: 0 0 26px;
+  display: flex; align-items: center; justify-content: center;
+  padding: 0 8px; border-radius: 8px;
+  font-size: 12px; font-weight: 550; color: #dfe5f2; text-align: center;
+  white-space: nowrap;
+  transition: background 0.12s, color 0.12s;
+}
+.m-item:hover { background: rgba(255, 255, 255, 0.07); color: #fff; }
+.m-item:active { background: rgba(255, 255, 255, 0.1); }
+.m-item.danger { color: #fca5a5; }
+.m-item.danger:hover { background: rgba(248, 113, 113, 0.14); color: #fecaca; }
+.m-sep { height: 1px; margin: 4px 6px; background: var(--line); }
+/* ============================================================
+   浅色皮肤：html[data-theme="light"] 作用域（托盘悬停卡片 / 右键菜单）
+   ============================================================ */
+html[data-theme="light"] {
+  --bg: #eef2f9;
+  --line: rgba(23, 35, 62, 0.08);
+  --line-strong: rgba(23, 35, 62, 0.14);
+  --text: #182033;
+  --muted: #5a6679;
+  --faint: #7c8699;
+  --accent: #5b8cff;
+  --accent-ink: #3565e8;
+  --green: #34d399;
+  --amber: #fbbf24;
+  --red: #f87171;
+}
+html[data-theme="light"] #card {
+  background: linear-gradient(180deg, #ffffff 0%, #f8faff 100%);
+  border-color: rgba(23, 35, 62, 0.12);
+  box-shadow: 0 10px 28px rgba(30, 52, 96, 0.2), inset 0 1px 0 #ffffff;
+}
+html[data-theme="light"] .h-dot {
+  background: #94a3b8;
+}
+html[data-theme="light"] .h-dot.on {
+  box-shadow: 0 0 7px rgba(52, 211, 153, 0.55);
+}
+html[data-theme="light"] .h-state {
+  color: #33405a;
+}
+html[data-theme="light"] .h-dot.on + .h-state {
+  color: #1b2438;
+}
+html[data-theme="light"] .h-node {
+  color: #18223a;
+}
+html[data-theme="light"] .h-pill {
+  background: rgba(23, 35, 62, 0.05);
+  border-color: var(--line);
+  color: var(--muted);
+}
+html[data-theme="light"] .h-pill.green {
+  color: #047857;
+  background: rgba(52, 211, 153, 0.15);
+  border-color: rgba(52, 211, 153, 0.45);
+}
+html[data-theme="light"] .h-pill.blue {
+  color: #1d63dc;
+  background: rgba(91, 140, 255, 0.14);
+  border-color: rgba(91, 140, 255, 0.42);
+}
+html[data-theme="light"] .h-pill.purple {
+  color: #6d3fe0;
+  background: rgba(139, 92, 246, 0.13);
+  border-color: rgba(139, 92, 246, 0.4);
+}
+html[data-theme="light"] .h-pill.yellow {
+  color: #b45309;
+  background: rgba(251, 191, 36, 0.17);
+  border-color: rgba(251, 191, 36, 0.5);
+}
+html[data-theme="light"] .h-pill.gray {
+  color: #647086;
+  background: rgba(23, 35, 62, 0.05);
+  border-color: var(--line);
+}
+html[data-theme="light"] .speed {
+  background: #f3f6fc;
+  border-color: var(--line);
+}
+html[data-theme="light"] .sp-arrow {
+  color: var(--muted);
+}
+html[data-theme="light"] .sp-arrow.up {
+  color: #3565e8;
+}
+html[data-theme="light"] .sp-arrow.down {
+  color: #7a5cf0;
+}
+html[data-theme="light"] .sp-val {
+  color: var(--muted);
+}
+html[data-theme="light"] .connected .sp-val {
+  color: #26489e;
+}
+html[data-theme="light"] .sp-sep {
+  background: var(--line-strong);
+}
+html[data-theme="light"] .m-item {
+  color: #243047;
+}
+html[data-theme="light"] .m-item:hover {
+  background: rgba(23, 35, 62, 0.06);
+  color: #111a2c;
+}
+html[data-theme="light"] .m-item:active {
+  background: rgba(23, 35, 62, 0.09);
+}
+html[data-theme="light"] .m-item.danger {
+  color: #dc2626;
+}
+html[data-theme="light"] .m-item.danger:hover {
+  background: rgba(248, 113, 113, 0.12);
+  color: #b91c1c;
+}
+html[data-theme="light"] .m-sep {
+  background: var(--line);
+}

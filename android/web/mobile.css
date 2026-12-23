@@ -1,0 +1,99 @@
+/* ============================================================
+   Vela Android 适配层（构建时叠加在 style.css 之后）
+   原则：不改桌面版式，只处理「无迷你窗 / 全屏面板 / 隐藏桌面专属项 / 触控」。
+   ============================================================ */
+
+html, body {
+  width: 100%; height: 100%;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+}
+
+body.android {
+  touch-action: manipulation;
+  font-family: "Roboto", "Noto Sans CJK SC", "PingFang SC", system-ui, sans-serif;
+}
+body.android button { -webkit-tap-highlight-color: transparent; }
+body.android input, body.android textarea { -webkit-user-select: text; user-select: text; }
+
+/* Android 端不存在迷你窗：始终完整面板 + 底部导航 */
+body.android #app { width: 100%; height: 100%; }
+body.android .tabbar { display: flex; flex: 0 0 auto; }
+body.android #page-home .section-head,
+body.android #page-home .split-card { display: flex; }
+body.android #page-home .section-head.home-head { display: grid; }
+
+/* 桌面专属项 */
+body.android .desktop-only { display: none !important; }
+
+/* 标题栏：去掉窗口按钮，保留 VELA 品牌与状态胶囊 */
+body.android .win-btns { display: none !important; }
+body.android .titlebar {
+  height: 48px; flex: 0 0 48px;
+  padding: 0 16px;
+  cursor: default;
+}
+body.android .brand { gap: 9px; }
+body.android .brand-logo { width: 22px; height: 22px; border-radius: 7px; }
+body.android .brand-name { font-family: inherit; font-size: 14.5px; letter-spacing: 0.6px; }
+body.android .brand-badge { padding: 3.5px 10px 3.5px 9px; font-size: 11.5px; }
+
+/* 内容区与安全边距 */
+body.android #content {
+  padding: 4px 14px 10px;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+body.android .page { min-height: 100%; }
+body.android #page-home { min-height: 0; }
+body.android .hero { flex: 0 0 210px; height: 210px; }
+
+/* 底部导航：更适合手指点按 */
+body.android .tabbar { height: 62px; padding-bottom: 4px; }
+body.android .tab { padding-top: 5px; }
+body.android .tab span { font-size: 11.5px; }
+/* 底栏只保留 连接 / 应用 / 规则 三项；设置入口移到标题栏右上角（由 bridge.js 注入） */
+body.android .tab[data-page="settings"] { display: none; }
+body.android #btnAndroidSettings {
+  width: 40px; height: 38px; border-radius: 10px; margin-right: 2px;
+  color: var(--muted);
+}
+body.android #btnAndroidSettings svg { width: 19px; height: 19px; }
+body.android #btnAndroidSettings.active { color: #8fb2ff; background: rgba(91, 140, 255, 0.14); }
+body.android #btnAndroidSettings:active { opacity: 0.7; }
+/* Android WebView 触摸后 :hover 会粘住：齿轮高亮只由 .active 控制，避免收起设置后底色残留 */
+body.android #btnAndroidSettings:hover:not(.active) { background: transparent; color: var(--muted); }
+html[data-theme="light"] body.android #btnAndroidSettings.active { color: #3b6fe0; background: rgba(91, 140, 255, 0.12); }
+
+/* 弹层：底部圆角与最大高度适配手机 */
+body.android .sheet { max-height: 88%; }
+body.android .modal-mask { padding-top: 36px; }
+
+/* 输入框：保持可读、避免聚焦自动放大 */
+body.android input, body.android textarea { font-size: 13px; }
+
+/* 点按态反馈（触屏没有 hover） */
+body.android .btn:active { transform: scale(0.98); }
+body.android .h-pill:active { filter: brightness(0.96); }
+body.android .theme-opt:active { opacity: 0.85; }
+body.android .tab:active { opacity: 0.7; }
+body.android .node-row:active { background: rgba(255, 255, 255, 0.05); }
+html[data-theme="light"] body.android .node-row:active { background: rgba(23, 35, 62, 0.05); }
+
+/* 说明浮层（对齐 PC 版 .tip-row + .row-tip）：PC 悬停显示，手机改为点按该行 / ⓘ 切换（bridge.js 加 .tip-open） */
+body.android .tip-row:hover > .row-tip { display: none; }
+body.android .tip-row.tip-open > .row-tip { display: block; }
+body.android .tip-row .row-title { display: flex; align-items: center; }
+body.android .row-info {
+  display: inline-flex; align-items: center; justify-content: center;
+  margin-left: 5px; font-size: 12px; line-height: 1;
+  color: var(--faint); font-weight: 400;
+}
+body.android .tip-row.tip-open .row-info { color: var(--accent); }
+
+/* 设置页底部（对齐 PC）：检查更新按钮 / 最新版本提示 / 客户端版本与内核信息 */
+body.android #btnCheckUpdate { display: inline-flex !important; width: 100%; }
+body.android #updateLatest { display: block !important; }
+body.android #updateLatest[hidden] { display: none !important; }
+body.android .about-plain.desktop-only { display: block !important; padding-bottom: 2px; }

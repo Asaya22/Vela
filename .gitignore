@@ -1,0 +1,55 @@
+# 敏感数据：订阅地址、节点密码、运行配置、日志一律在用户目录 %APPDATA%\Vela
+# 以下仅为兜底：万一误建 data/ 也不会进仓库
+data/
+core/cache.db
+core/*.log
+
+# 内核与规则数据（体积大，自行下载，见 README）
+core/mihomo.exe
+core/*.zip
+core/*.dat
+core/*.metadb
+core/test_ssr.yaml
+
+# 编译产物
+src-tauri/target/
+src-tauri/gen/
+*.exe
+# 发行包体积大，按需单独分发，不进源码仓库
+release/*.zip
+release/Vela-*/
+release/Vela/
+# 编译日志
+*.log
+
+# 备份与调试辅助
+backup/
+# 开发过程文档仅本地保留，不进公开仓库（仓库中只保留根 README.md）
+docs/
+android/docs/
+android/README.md
+scripts/*.png
+scripts/t*.js
+scripts/sub_raw.txt
+scripts/mihomo_assets.json
+
+# 系统杂项
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Android 构建（工具链、生成资源、构建产物、签名密钥不入库）
+android/.toolchain/
+android/.gradle/
+android/build/
+android/app/build/
+android/app/assets/web/
+android/app/assets/rules/
+android/app/libs/
+android/release.jks
+android/local.properties
+release/*.apk
+*.jks
+release/*.idsig
+android/tools/preview/shots/
+android/tools/preview/site/

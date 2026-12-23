@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vela</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="theme-init.js"></script>
+</head>
+<body class="compact">
+  <div id="app">
+    <!-- 标题栏 -->
+    <header class="titlebar" data-tauri-drag-region>
+      <div class="brand" data-tauri-drag-region>
+        <img src="icon.png" alt="" class="brand-logo" data-tauri-drag-region />
+        <span class="brand-name" data-tauri-drag-region>VELA</span>
+        <span class="brand-badge" id="statusPill" data-tauri-drag-region><i class="dot"></i><span id="statusPillText">未连接</span></span>
+      </div>
+      <div class="win-btns">
+        <button class="win-btn btn-expand" id="btnExpand" title="展开面板" aria-label="展开面板" tabindex="-1">
+          <svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" /></svg>
+        </button>
+        <button class="win-btn" id="btnMin" title="最小化" aria-label="最小化" tabindex="-1">
+          <svg viewBox="0 0 24 24"><path d="M5 12h14" /></svg>
+        </button>
+        <button class="win-btn win-close" id="btnClose" title="关闭到托盘" aria-label="关闭到托盘" tabindex="-1">
+          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- 内容 -->
+    <main id="content">
+      <!-- 连接页 -->
+      <section class="page" id="page-home">
+        <div class="card hero">
+          <button class="power" id="btnPower" aria-label="连接 / 断开">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+              <path d="M12 3.5v8.2" />
+              <path d="M6.6 6.9a7.6 7.6 0 1 0 10.8 0" />
+            </svg>
+          </button>
+          <div class="hero-title" id="heroTitle">未连接</div>
+          <div class="hero-pills" id="heroPills">
+            <button class="h-pill gray" id="pillNode" data-page="home">未选择线路</button>
+            <button class="h-pill gray" id="pillMode" data-page="apps">白名单</button>
+            <button class="h-pill gray" id="pillRule" data-page="rules">国内直连</button>
+          </div>
+        </div>
+
+        <div class="section-head home-head">
+          <span class="section-title">节点 <em id="nodeCount">0</em></span>
+          <div class="hero-speed" id="heroSpeed" aria-label="实时网速">
+            <div class="hs-col"><span class="hs-label">上行</span><span class="hs-val" id="speedUp">—</span></div>
+            <span class="hs-sep"></span>
+            <div class="hs-col"><span class="hs-label">下行</span><span class="hs-val" id="speedDown">—</span></div>
+          </div>
+          <button class="link-btn" id="btnTestAll">全部测速</button>
+        </div>
+        <div class="card list-card split-card">
+          <div class="region-col" id="regionList"></div>
+          <div class="node-col" id="nodeList"></div>
+        </div>
+      </section>
+
+      <!-- 应用页 -->
+      <section class="page" id="page-apps" hidden>
+        <div class="mode-seg" id="modeSeg">
+          <button class="mode-opt" data-mode="allowlist">
+            <strong>白名单</strong>
+            <span>仅名单内应用通过 VPN 流量</span>
+          </button>
+          <button class="mode-opt" data-mode="blocklist">
+            <strong>黑名单</strong>
+            <span>仅名单内应用不通过 VPN 流量</span>
+          </button>
+        </div>
+        <div class="banner">
+          <svg viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z" /></svg>
+          <div id="appsBanner"></div>
+        </div>
+        <div class="section-head">
+          <span class="section-title"><span id="appsTitle">白名单</span> <em id="appCount">0</em></span>
+          <button class="link-btn" id="btnAddApp">+ 添加应用</button>
+        </div>
+        <div id="appList" class="app-list"></div>
+        <div class="hint-line" id="appsHint"></div>
+      </section>
+
+      <!-- 规则页 -->
+      <section class="page" id="page-rules" hidden>
+        <div class="card row-card tip-row" id="ruleModeRow">
+          <div class="row-main">
+            <div class="row-title">代理规则<span class="row-info" role="button" aria-label="说明"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M12 11v5" /><circle cx="12" cy="7.4" r="1.2" fill="currentColor" stroke="none" /></svg></span></div>
+            <div class="row-desc" id="ruleToggleDesc">国内域名与 IP 不通过 VPN 流量</div>
+          </div>
+          <button class="lock-chip" id="ruleChip">国内直连</button>
+          <div class="row-tip">国内直连：国内域名与 IP 直连，其余走 VPN（按内置 geosite:cn / geoip:CN 与下方补充清单判断）。<br />全局代理：所有流量均走 VPN。<br />已连接时切换会热刷新规则，不重启内核、不断开现有连接。</div>
+        </div>
+
+        <div class="card row-card desktop-only tip-row">
+          <div class="row-main">
+            <div class="row-title">内网局域网直连<span class="row-info" role="button" aria-label="说明"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M12 11v5" /><circle cx="12" cy="7.4" r="1.2" fill="currentColor" stroke="none" /></svg></span></div>
+            <div class="row-desc">局域网与内网不通过VPN流量</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="swLanDirect" checked /><span></span></label>
+          <div class="row-tip">开启：局域网与内网地址（如 192.168.x.x、10.x.x.x、172.16–31.x.x、127.x、IPv6 本地/私有地址及 *.local）不经过 VPN 流量，方便访问 NAS、打印机等局域网设备。<br />关闭：这些地址也按规则走 VPN。</div>
+        </div>
+
+        <div class="card form-card domains-card">
+          <div class="field-head">
+            <div class="field-label">国内直连域名 <span>补充清单，叠在内置 geosite:cn / geoip:CN 之上</span></div>
+            <button class="link-btn" id="btnResetPublic">恢复默认</button>
+          </div>
+          <textarea id="globalDirect" rows="8" placeholder="例如：&#10;baidu.com&#10;qq.com" spellcheck="false"></textarea>
+        </div>
+
+        <div class="card form-card" id="subCard">
+          <div class="field-label">订阅地址</div>
+          <div class="sub-row">
+            <input id="subUrl" type="text" placeholder="https://..." autocomplete="off" spellcheck="false" />
+            <button class="btn btn-primary" id="btnUpdateSub">更新</button>
+          </div>
+        </div>
+        <div class="hint-line" id="rulesHint">每行一个域名，命中即直连；应用内自定义规则优先级更高</div>
+      </section>
+
+      <!-- 设置页 -->
+      <section class="page" id="page-settings" hidden>
+        <div class="card form-card">
+          <div class="seg-row">
+            <div class="row-title">外观模式</div>
+            <div class="theme-seg compact" id="themeSeg">
+              <button class="theme-opt" data-theme="dark">深色</button>
+              <button class="theme-opt" data-theme="light">浅色</button>
+              <button class="theme-opt" data-theme="system">跟随系统</button>
+            </div>
+          </div>
+          <div class="set-divider desktop-only"></div>
+          <div class="seg-row desktop-only">
+            <div class="row-title">托盘图标</div>
+            <div class="theme-seg compact" id="trayIconSeg">
+              <button class="theme-opt" data-icon="native">原生</button>
+              <button class="theme-opt" data-icon="line">线条</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card form-card desktop-only">
+          <div class="set-row tip-row" id="keepRow">
+            <div class="row-main">
+              <div class="row-title">保留内核模式<span class="row-info" role="button" aria-label="说明"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M12 11v5" /><circle cx="12" cy="7.4" r="1.2" fill="currentColor" stroke="none" /></svg></span></div>
+              <div class="row-desc" id="keepOnDisconnectDesc">内核不随VPN退出，直播等直连连接不中断。</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="swKeepOnDisconnect" /><span></span></label>
+            <div class="row-tip" id="keepTip">开启：断开后内核与 TUN 保留并转为直连，直播、下载等连接不中断；重连直接切回代理，不重启内核。空闲 5 分钟无持续大流量（≥32 KB/s）时内核自动退出。<br />关闭：断开即关闭内核，所有连接中断。</div>
+          </div>
+        </div>
+
+        <div class="card form-card desktop-only">
+          <div class="set-row">
+            <div class="row-main">
+              <div class="row-title">开机自启</div>
+              <div class="row-desc">登录后以最高权限自动运行，不会弹 UAC</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="swAutoStart" /><span></span></label>
+          </div>
+          <div class="set-divider"></div>
+          <div class="set-row">
+            <div class="row-main">
+              <div class="row-title">启动时最小化到托盘</div>
+              <div class="row-desc">仅对开机自启生效，手动打开仍显示窗口</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="swStartMin" /><span></span></label>
+          </div>
+        </div>
+
+        <div class="card form-card desktop-only">
+          <button class="menu-row desktop-only" id="btnOpenData">
+            <span>打开数据目录</span>
+            <svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6" /></svg>
+          </button>
+        </div>
+
+        <button class="btn desktop-only" id="btnCheckUpdate" style="width:100%">检查更新</button>
+        <div class="update-latest desktop-only" id="updateLatest" hidden></div>
+        <button class="btn btn-danger desktop-only" id="btnQuit">退出程序</button>
+
+        <div class="about-plain desktop-only">客户端版本 <span id="verApp">-</span> <em>|</em> 内核 <span id="aboutCore">mihomo · TUN 模式</span></div>
+      </section>
+    </main>
+
+    <!-- 底部导航 -->
+    <nav class="tabbar">
+      <button class="tab active" data-page="home">
+        <svg viewBox="0 0 24 24"><path d="M13 2L4.5 13.5H11L10 22l9-12h-6.5L13 2z" /></svg>
+        <span>连接</span>
+      </button>
+      <button class="tab" data-page="apps">
+        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.6" /><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6" /><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6" /><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6" /></svg>
+        <span>应用</span>
+      </button>
+      <button class="tab" data-page="rules">
+        <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8M4 12h16" /><circle cx="16" cy="7" r="2.2" /><circle cx="10" cy="17" r="2.2" /></svg>
+        <span>规则</span>
+      </button>
+      <button class="tab" data-page="settings">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2" /><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.1-1.55 1.7 1.7 0 0 0-1.88.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1.1 1.7 1.7 0 0 0-.34-1.88l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.88-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z" /></svg>
+        <span>设置</span>
+      </button>
+    </nav>
+
+    <!-- 弹层：添加应用 -->
+    <div class="modal-mask" id="modalAdd" hidden>
+      <div class="sheet">
+        <div class="sheet-head">
+          <div>
+            <div class="sheet-title">添加应用</div>
+            <div class="sheet-sub" id="addSheetSub">选择正在运行的程序，仅勾选的应用会走 VPN 流量</div>
+          </div>
+          <button class="icon-btn" id="btnAddCancel" aria-label="关闭">
+            <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
+          </button>
+        </div>
+        <div class="search-wrap sheet-search">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
+          <input id="procSearch" type="text" placeholder="搜索进程名" autocomplete="off" spellcheck="false" />
+        </div>
+        <div class="proc-list" id="procList"></div>
+        <div class="sheet-foot">
+          <button class="btn desktop-only" id="btnPickExe">从文件选择…</button>
+          <button class="btn btn-primary" id="btnAddConfirm" disabled>添加所选</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 弹层：规则预览（从托盘右键菜单打开） -->
+    <div class="modal-mask" id="modalRules" hidden>
+      <div class="sheet">
+        <div class="sheet-head">
+          <div>
+            <div class="sheet-title">当前路由规则</div>
+            <div class="sheet-sub">自上而下匹配，命中即停</div>
+          </div>
+          <button class="icon-btn" id="btnRulesClose" aria-label="关闭">
+            <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
+          </button>
+        </div>
+        <pre class="rules-pre" id="rulesPre"></pre>
+      </div>
+    </div>
+
+    <div class="toast" id="toast"></div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

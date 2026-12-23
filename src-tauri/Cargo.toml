@@ -1,0 +1,24 @@
+[package]
+name = "vela"
+version = "0.3.0"
+description = "Lightweight split-tunneling VPN client"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+sysinfo = "0.30"
+rfd = { version = "0.15", default-features = false, features = ["common-controls-v6"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

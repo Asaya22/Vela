@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vela</title>
+  <link rel="stylesheet" href="tray.css" />
+  <script src="theme-init.js"></script>
+</head>
+<body data-mode="hover">
+  <div id="card">
+    <!-- 悬停卡片：与主窗口首页 hero 卡片同一套视觉语言 -->
+    <div class="view" id="hoverView" data-action="show_main" title="点击打开主界面">
+      <div class="h-top">
+        <span class="h-dot" id="hDot"></span>
+        <span class="h-state" id="hState">未连接</span>
+      </div>
+      <div class="h-node" id="hNode">未选择线路</div>
+      <div class="h-pills">
+        <span class="h-pill gray" id="hPillMode">白名单</span>
+        <span class="h-pill yellow" id="hPillRule">国内直连</span>
+      </div>
+      <div class="speed">
+        <div class="sp-col"><span class="sp-val" id="hUp">—</span></div>
+        <span class="sp-sep"></span>
+        <div class="sp-col"><span class="sp-val" id="hDown">—</span></div>
+      </div>
+    </div>
+
+    <!-- 右键菜单 -->
+    <div class="view menu-view" id="menuView">
+      <button class="m-item" data-action="show_main">显示主界面</button>
+      <button class="m-item" id="mToggle" data-action="toggle_vpn">连接 VPN</button>
+      <button class="m-item" id="mMode" data-action="toggle_mode">切换为黑名单</button>
+      <button class="m-item" data-action="show_rules">当前路由规则</button>
+      <button class="m-item" data-action="settings">设置</button>
+      <div class="m-sep"></div>
+      <button class="m-item danger" data-action="quit">退出</button>
+    </div>
+  </div>
+  <script src="tray.js"></script>
+</body>
+</html>
