@@ -105,6 +105,10 @@ Vela/
 - **订阅地址**：必须是 `https://` 开头，明文 `http://` 会被拒绝并提示。
 - **隐私**：订阅地址、节点密码和日志全部在 `%APPDATA%\Vela`，仓库内无敏感文件。
 
+## Linux 命令行版
+
+`linux/` 下是精简的命令行版本（在 Ubuntu 22.04 上做的编译/逻辑验证，目标 Ubuntu 26.04 x86_64）：只保留「全局启动 / 全局关闭」，**无 GUI、无托盘、无内核保活、无应用分流 / 国内直连、无测速、无自更新**。交付包 `release/Vela-linux-x64.tar.gz`（顶层 `Vela-linux/`，含 `vela`、`mihomo` 1.19.35、`install.sh`、`README.md`）。安装与用法见 `linux/README.md`。
+
 ## 许可与致谢
 
 内核 [mihomo](https://github.com/MetaCubeX/mihomo) 遵循 GPL-3.0；本项目外壳为个人使用而写，界面与规则逻辑自建。

@@ -1,0 +1,676 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Vela Linux CLI —— 极简全局 TUN 代理启停。
+
+只做两件事：全局启动 / 全局关闭。无 GUI、无内核保活、无应用分流、无国内直连、无测速。
+需要：python3、curl、同目录下的 mihomo 内核（TUN 需 CAP_NET_ADMIN，由 install.sh 设置）。
+"""
+
+import argparse
+import base64
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+
+APP_DIR = os.path.dirname(os.path.realpath(__file__))
+MIHOMO = os.path.join(APP_DIR, "mihomo")
+SECRET = "vela-local-cli"
+
+
+# ---------------------------------------------------------------------------
+# 路径与读写
+# ---------------------------------------------------------------------------
+
+def data_dir():
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "vela")
+
+
+def settings_path():
+    return os.path.join(data_dir(), "settings.json")
+
+
+def nodes_path():
+    return os.path.join(data_dir(), "nodes.json")
+
+
+def config_path():
+    return os.path.join(data_dir(), "config.yaml")
+
+
+def state_path():
+    return os.path.join(data_dir(), "state.json")
+
+
+def log_path():
+    return os.path.join(data_dir(), "core.log")
+
+
+def ensure_data_dir():
+    os.makedirs(data_dir(), exist_ok=True)
+
+
+def load_json(path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path, obj):
+    ensure_data_dir()
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def load_settings():
+    s = load_json(settings_path(), {})
+    if not isinstance(s, dict):
+        s = {}
+    return s
+
+
+def save_settings(s):
+    save_json(settings_path(), s)
+
+
+def load_nodes():
+    n = load_json(nodes_path(), [])
+    return n if isinstance(n, list) else []
+
+
+def save_nodes(nodes):
+    save_json(nodes_path(), nodes)
+
+
+# ---------------------------------------------------------------------------
+# 订阅解析（与桌面端 src-tauri/src/main.rs 的 SSR 解析保持一致）
+# ---------------------------------------------------------------------------
+
+def b64_loose(s):
+    clean = "".join(s.split()).replace("-", "+").replace("_", "/")
+    clean += "=" * (-len(clean) % 4)
+    try:
+        return base64.b64decode(clean, validate=False)
+    except Exception:
+        return None
+
+
+def parse_ssr_link(line):
+    line = line.strip()
+    if not line.startswith("ssr://"):
+        return None
+    raw = b64_loose(line[6:].strip())
+    if raw is None:
+        return None
+    text = raw.decode("utf-8", "replace")
+    main, _, query = text.partition("/?")
+    parts = main.split(":", 5)
+    if len(parts) < 6:
+        return None
+    server = parts[0].strip()
+    try:
+        port = int(parts[1].strip())
+    except ValueError:
+        return None
+    protocol = parts[2].strip()
+    method = parts[3].strip()
+    obfs = parts[4].strip()
+    pw = b64_loose(parts[5])
+    if pw is None:
+        return None
+    password = pw.decode("utf-8", "replace")
+    # 公告占位节点
+    if protocol == "origin" and method == "none" and obfs == "plain":
+        return None
+    remarks = ""
+    obfs_param = ""
+    protocol_param = ""
+    for kv in query.split("&"):
+        if "=" not in kv:
+            continue
+        k, v = kv.split("=", 1)
+        b = b64_loose(v)
+        val = b.decode("utf-8", "replace") if b is not None else ""
+        if k == "remarks":
+            remarks = val
+        elif k == "obfsparam":
+            obfs_param = val
+        elif k == "protoparam":
+            protocol_param = val
+    name = remarks.strip() or "{}:{}".format(server, port)
+    return {
+        "name": name,
+        "server": server,
+        "port": port,
+        "cipher": method,
+        "password": password,
+        "protocol": protocol,
+        "protocol_param": protocol_param,
+        "obfs": obfs,
+        "obfs_param": obfs_param,
+    }
+
+
+def parse_subscription(raw):
+    trimmed = raw.strip()
+    if not trimmed:
+        raise ValueError("订阅返回内容为空")
+    if "://" in trimmed:
+        text = trimmed
+    else:
+        b = b64_loose(trimmed)
+        if b is None:
+            raise ValueError("订阅内容无法解码")
+        text = b.decode("utf-8", "replace")
+    nodes = []
+    for line in text.splitlines():
+        l = line.strip()
+        if not l or l.startswith("#"):
+            continue
+        n = parse_ssr_link(l)
+        if not n:
+            continue
+        name = n["name"]
+        idx = 2
+        while any(x["name"] == name for x in nodes):
+            name = "{} ({})".format(n["name"], idx)
+            idx += 1
+        n["name"] = name
+        nodes.append(n)
+    if not nodes:
+        raise ValueError("未在订阅中识别到 SSR 节点")
+    return nodes
+
+
+def fetch_subscription(url):
+    url = (url or "").strip()
+    if not url:
+        raise ValueError("订阅地址为空")
+    if not url.startswith("https://"):
+        raise ValueError("订阅地址必须以 https:// 开头（http 会明文传输节点凭据）")
+    cmd = [
+        "curl", "-sL",
+        "--proto", "=https", "--proto-redir", "=https",
+        "--max-time", "35", "--retry", "1",
+        "-A", "ShadowsocksR",
+        url,
+    ]
+    try:
+        out = subprocess.run(cmd, capture_output=True, timeout=60)
+    except Exception as e:
+        raise RuntimeError("调用 curl 失败: {}".format(e))
+    if out.returncode != 0:
+        raise RuntimeError("订阅下载失败，请检查网络或订阅地址")
+    return parse_subscription(out.stdout.decode("utf-8", "replace"))
+
+
+# ---------------------------------------------------------------------------
+# 端口与配置生成
+# ---------------------------------------------------------------------------
+
+def port_free(port, udp=False):
+    for family, kind, proto in ((socket.AF_INET, socket.SOCK_STREAM, "tcp"),
+                                (socket.AF_INET, socket.SOCK_DGRAM, "udp")):
+        if proto == "udp" and not udp:
+            continue
+        s = socket.socket(family, kind)
+        try:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+        finally:
+            s.close()
+    return True
+
+
+def pick_port(base, udp=False):
+    for p in range(base, base + 32):
+        if port_free(p, udp):
+            return p
+    return base
+
+
+def yq(s):
+    return json.dumps(str(s), ensure_ascii=False)
+
+
+def gen_config(nodes, selected, mixed_port, dns_port, ctrl_port):
+    out = []
+    out.append("mixed-port: {}".format(mixed_port))
+    out.append("allow-lan: false")
+    out.append("bind-address: 127.0.0.1")
+    out.append("mode: rule")
+    out.append("log-level: warning")
+    out.append("ipv6: false")
+    out.append("find-process-mode: off")
+    out.append("geo-auto-update: false")
+    out.append("external-controller: 127.0.0.1:{}".format(ctrl_port))
+    out.append("secret: {}".format(yq(SECRET)))
+    out.append("")
+    out.append("profile:")
+    out.append("  store-selected: false")
+    out.append("  store-fake-ip: false")
+    out.append("")
+    out.append("dns:")
+    out.append("  enable: true")
+    out.append("  listen: 127.0.0.1:{}".format(dns_port))
+    out.append("  ipv6: false")
+    out.append("  enhanced-mode: fake-ip")
+    out.append("  fake-ip-range: 198.18.0.1/16")
+    out.append("  default-nameserver:")
+    out.append("    - 223.5.5.5")
+    out.append("    - 119.29.29.29")
+    out.append("  nameserver:")
+    out.append("    - 223.5.5.5")
+    out.append("    - 119.29.29.29")
+    out.append("")
+    out.append("tun:")
+    out.append("  enable: true")
+    out.append("  stack: gvisor")
+    out.append("  auto-route: true")
+    out.append("  auto-detect-interface: true")
+    out.append("  dns-hijack:")
+    out.append("    - any:53")
+    out.append("    - tcp://any:53")
+    out.append("  mtu: 1500")
+    out.append("")
+    out.append("proxies:")
+    for n in nodes:
+        out.append("  - name: {}".format(yq(n["name"])))
+        out.append("    type: ssr")
+        out.append("    server: {}".format(yq(n["server"])))
+        out.append("    port: {}".format(int(n["port"])))
+        out.append("    cipher: {}".format(yq(n["cipher"])))
+        out.append("    password: {}".format(yq(n["password"])))
+        out.append("    protocol: {}".format(yq(n["protocol"])))
+        out.append("    protocol-param: {}".format(yq(n.get("protocol_param", ""))))
+        out.append("    obfs: {}".format(yq(n["obfs"])))
+        out.append("    obfs-param: {}".format(yq(n.get("obfs_param", ""))))
+        out.append("    udp: false")
+    out.append("")
+    out.append("proxy-groups:")
+    out.append('  - name: "PROXY"')
+    out.append("    type: select")
+    out.append("    proxies:")
+    # 选中的节点排第一
+    ordered = [n for n in nodes if n["name"] == selected] + [n for n in nodes if n["name"] != selected]
+    for n in ordered:
+        out.append("      - {}".format(yq(n["name"])))
+    out.append("")
+    out.append("rules:")
+    out.append("  - MATCH,PROXY")
+    out.append("")
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------------------
+# 本地控制器 HTTP（绕过环境变量代理）
+# ---------------------------------------------------------------------------
+
+_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def api(ctrl_port, method, path, body=None, timeout=3):
+    url = "http://127.0.0.1:{}{}".format(ctrl_port, path)
+    data = body.encode("utf-8") if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method, headers={
+        "Authorization": "Bearer " + SECRET,
+        "Content-Type": "application/json",
+    })
+    try:
+        with _opener.open(req, timeout=timeout) as r:
+            return r.status, r.read().decode("utf-8", "replace")
+    except Exception as e:
+        return 0, str(e)
+
+
+# ---------------------------------------------------------------------------
+# 进程管理
+# ---------------------------------------------------------------------------
+
+def pid_alive(pid):
+    if not pid:
+        return False
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except OSError:
+        return False
+
+
+def read_cmdline(pid):
+    try:
+        with open("/proc/{}/cmdline".format(pid), "rb") as f:
+            return f.read().replace(b"\0", b" ").decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def find_our_pids():
+    """只找命令行指向本程序配置文件的 mihomo 进程，不误伤其他 mihomo 实例。"""
+    cfg = config_path()
+    me = os.getpid()
+    pids = []
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return pids
+    for e in entries:
+        if not e.isdigit():
+            continue
+        pid = int(e)
+        if pid == me:
+            continue
+        cmd = read_cmdline(pid)
+        if "mihomo" in cmd and cfg in cmd:
+            pids.append(pid)
+    return pids
+
+
+def load_state():
+    st = load_json(state_path(), {})
+    return st if isinstance(st, dict) else {}
+
+
+def running_ctrl_port():
+    """返回仍在运行的内核控制器端口；未运行返回 None。"""
+    st = load_state()
+    port = st.get("ctrl_port")
+    pid = st.get("pid")
+    if port and pid_alive(pid):
+        code, _ = api(port, "GET", "/version", timeout=1)
+        if code == 200:
+            return int(port)
+    return None
+
+
+def tail_log(max_chars=600):
+    try:
+        with open(log_path(), "r", encoding="utf-8", errors="replace") as f:
+            lines = [l.strip() for l in f if l.strip()]
+    except OSError:
+        return ""
+    joined = " | ".join(lines[-6:])
+    return joined[-max_chars:]
+
+
+def log_since(offset):
+    try:
+        with open(log_path(), "rb") as f:
+            f.seek(offset)
+            return f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def last_error_line(offset):
+    for line in reversed(log_since(offset).splitlines()):
+        if "level=error" in line:
+            return line.strip()
+    return ""
+
+
+def stop_kernel():
+    """硬停止内核并清掉残留进程（不做保活）。返回是否有进程被关闭。"""
+    killed = False
+    pids = set(find_our_pids())
+    st = load_state()
+    if st.get("pid") and pid_alive(st["pid"]):
+        pids.add(int(st["pid"]))
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+            killed = True
+        except OSError:
+            pass
+    deadline = time.time() + 5
+    while time.time() < deadline and any(pid_alive(p) for p in pids):
+        time.sleep(0.1)
+    for pid in pids:
+        if pid_alive(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+    try:
+        os.remove(state_path())
+    except OSError:
+        pass
+    return killed
+
+
+# ---------------------------------------------------------------------------
+# 命令
+# ---------------------------------------------------------------------------
+
+def resolve_node(nodes, arg):
+    if arg:
+        if arg.isdigit():
+            i = int(arg)
+            if 1 <= i <= len(nodes):
+                return nodes[i - 1]["name"]
+            raise ValueError("节点序号超出范围（1~{}）".format(len(nodes)))
+        for n in nodes:
+            if n["name"] == arg:
+                return n["name"]
+        raise ValueError("找不到节点：{}".format(arg))
+    s = load_settings()
+    sel = s.get("selected_node") or ""
+    if any(n["name"] == sel for n in nodes):
+        return sel
+    return nodes[0]["name"]
+
+
+def cmd_sub(args):
+    url = args.url
+    if not url:
+        s = load_settings()
+        cur = s.get("subscription_url") or ""
+        if not cur:
+            print("尚未设置订阅地址。用法：vela sub <https://...>")
+            return 1
+        url = cur
+    was_running = running_ctrl_port() is not None
+    nodes = fetch_subscription(url)
+    save_nodes(nodes)
+    s = load_settings()
+    s["subscription_url"] = url.strip()
+    if not any(n["name"] == s.get("selected_node") for n in nodes):
+        s["selected_node"] = nodes[0]["name"]
+    save_settings(s)
+    print("订阅已更新：{} 个节点，当前节点：{}".format(len(nodes), s["selected_node"]))
+    if was_running:
+        print("内核正在运行，执行 vela off && vela on 使新节点生效")
+    return 0
+
+
+def cmd_nodes(args):
+    nodes = load_nodes()
+    if not nodes:
+        print("还没有节点，先运行：vela sub <https://订阅地址>")
+        return 1
+    s = load_settings()
+    sel = s.get("selected_node") or ""
+    for i, n in enumerate(nodes, 1):
+        mark = " *" if n["name"] == sel else ""
+        print("{:>3}. {}{}".format(i, n["name"], mark))
+    return 0
+
+
+def cmd_on(args):
+    if not os.path.isfile(MIHOMO):
+        print("找不到内核：{}（请确认 mihomo 与 vela 放在同一目录）".format(MIHOMO))
+        return 1
+    if running_ctrl_port() is not None:
+        st = load_state()
+        print("已在运行：节点 {}（关闭请执行 vela off）".format(st.get("node", "?")))
+        return 0
+    nodes = load_nodes()
+    if not nodes:
+        s = load_settings()
+        if not s.get("subscription_url"):
+            print("还没有订阅。先运行：vela sub <https://订阅地址>")
+            return 1
+        print("还没有节点，正在拉取订阅…")
+        try:
+            nodes = fetch_subscription(s["subscription_url"])
+        except Exception as e:
+            print("拉取订阅失败：{}".format(e))
+            return 1
+        save_nodes(nodes)
+    try:
+        selected = resolve_node(nodes, args.node)
+    except ValueError as e:
+        print(str(e))
+        return 1
+
+    ensure_data_dir()
+    stop_kernel()  # 清理上次残留
+
+    mixed_port = pick_port(7890)
+    dns_port = pick_port(1053, udp=True)
+    ctrl_port = pick_port(19090)
+    cfg = gen_config(nodes, selected, mixed_port, dns_port, ctrl_port)
+    with open(config_path(), "w", encoding="utf-8") as f:
+        f.write(cfg)
+
+    log_off = os.path.getsize(log_path()) if os.path.exists(log_path()) else 0
+    log = open(log_path(), "ab")
+    try:
+        proc = subprocess.Popen(
+            [MIHOMO, "-d", APP_DIR, "-f", config_path()],
+            cwd=APP_DIR, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            start_new_session=True,
+        )
+    except OSError as e:
+        log.close()
+        print("内核启动失败：{}".format(e))
+        return 1
+    finally:
+        log.close()
+
+    save_json(state_path(), {"pid": proc.pid, "ctrl_port": ctrl_port, "node": selected,
+                             "mixed_port": mixed_port, "dns_port": dns_port})
+
+    deadline = time.time() + 10
+    ready = False
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            break
+        code, _ = api(ctrl_port, "GET", "/version", timeout=1)
+        if code == 200:
+            ready = True
+            break
+        time.sleep(0.15)
+
+    if ready:
+        # mihomo 的 TUN 创建是异步的：控制器先就绪，随后才建网卡并可能报错。
+        # 多等一小段时间看本次启动日志里有没有 TUN 相关报错，有就按失败处理。
+        deadline = time.time() + 2
+        while time.time() < deadline:
+            if proc.poll() is not None:
+                ready = False
+                break
+            txt = log_since(log_off)
+            if "TUN listening error" in txt or ("level=error" in txt and "TUN" in txt):
+                ready = False
+                break
+            time.sleep(0.1)
+
+    if not ready:
+        if proc.poll() is None:
+            proc.kill()
+        try:
+            proc.wait(timeout=3)
+        except Exception:
+            pass
+        try:
+            os.remove(state_path())
+        except OSError:
+            pass
+        tip = last_error_line(log_off) or tail_log(360)
+        print("内核启动失败：{}".format(tip or "（无日志，进程已退出）"))
+        print("若日志含 operation not permitted / TUN，请先执行 ./install.sh 设置权限，或使用 sudo vela on")
+        return 1
+
+    body = json.dumps({"name": selected}, ensure_ascii=False)
+    api(ctrl_port, "PUT", "/proxies/PROXY", body, timeout=5)
+
+    s = load_settings()
+    s["selected_node"] = selected
+    save_settings(s)
+
+    print("已连接 · 节点 {} · 全局 TUN 已开启（关闭：vela off）".format(selected))
+    return 0
+
+
+def cmd_off(args):
+    if stop_kernel():
+        print("已关闭（内核已退出，TUN 已撤）")
+    else:
+        print("本来就没有运行")
+    return 0
+
+
+def cmd_status(args):
+    port = running_ctrl_port()
+    if port is None:
+        print("未连接")
+        return 0
+    st = load_state()
+    node = st.get("node", "?")
+    code, body = api(port, "GET", "/proxies/PROXY", timeout=2)
+    if code == 200:
+        try:
+            node = json.loads(body).get("now") or node
+        except ValueError:
+            pass
+    print("已连接 · 节点 {}".format(node))
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="vela", description="Vela Linux CLI：极简全局 TUN 代理启停",
+        epilog="常用：vela sub <订阅地址>  →  vela on  →  vela off",
+    )
+    sub = parser.add_subparsers(dest="cmd")
+    p_sub = sub.add_parser("sub", help="设置/更新订阅（带 https:// 地址；不带则沿用已保存的）")
+    p_sub.add_argument("url", nargs="?")
+    p_sub.set_defaults(func=cmd_sub)
+
+    p_on = sub.add_parser("on", help="全局启动（可选：节点序号或名称）")
+    p_on.add_argument("node", nargs="?")
+    p_on.set_defaults(func=cmd_on)
+
+    p_off = sub.add_parser("off", help="全局关闭（结束内核，撤掉 TUN）")
+    p_off.set_defaults(func=cmd_off)
+
+    p_status = sub.add_parser("status", help="查看当前连接状态")
+    p_status.set_defaults(func=cmd_status)
+
+    p_nodes = sub.add_parser("nodes", help="查看已保存的节点列表")
+    p_nodes.set_defaults(func=cmd_nodes)
+
+    args = parser.parse_args()
+    if not args.cmd:
+        parser.print_help()
+        return 0
+    try:
+        return args.func(args)
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

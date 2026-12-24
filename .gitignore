@@ -17,6 +17,7 @@ src-tauri/gen/
 *.exe
 # 发行包体积大，按需单独分发，不进源码仓库
 release/*.zip
+release/*.tar.gz
 release/Vela-*/
 release/Vela/
 # 编译日志
