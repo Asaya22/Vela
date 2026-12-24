@@ -19,6 +19,9 @@ body.android input, body.android textarea { -webkit-user-select: text; user-sele
 
 /* Android 端不存在迷你窗：始终完整面板 + 底部导航 */
 body.android #app { width: 100%; height: 100%; }
+/* 顶部栏（状态栏）延伸：状态栏透明、WebView 铺到屏幕顶部，#app 用原生下发的 --sat 把标题栏顶到状态栏下方，
+   背景渐变（含浅色模式的淡蓝紫底）连续铺满顶部，避免与状态栏纯色出现分缝 */
+body.android #app { padding-top: var(--sat, 0px); }
 body.android .tabbar { display: flex; flex: 0 0 auto; }
 body.android #page-home .section-head,
 body.android #page-home .split-card { display: flex; }

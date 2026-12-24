@@ -72,6 +72,7 @@
       setTimeout(function () {
         switch (cmd) {
           case 'get_theme': return resolve(resolveTheme(settings.theme));
+          case 'get_system_theme': return resolve(sysTheme);
           case 'get_state': return resolve(state());
           case 'save_settings':
             if (args.settings) {

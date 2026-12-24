@@ -35,9 +35,25 @@ function toast(msg, isErr = false) {
 // 外观主题（深色 / 浅色 / 跟随系统）
 // ---------------------------------------------------------------------------
 const mediaLight = window.matchMedia('(prefers-color-scheme: light)');
+// Android WebView 的 prefers-color-scheme 跟随宿主主题（恒为浅色），不反映系统深浅色；
+// 安卓端改由原生 get_system_theme 告知，缓存到 androidSystemTheme。
+let androidSystemTheme = 'dark';
+async function syncAndroidSystemTheme() {
+  if (!window.__VELA_ANDROID__) return androidSystemTheme;
+  try {
+    const sys = await invoke('get_system_theme');
+    if (sys === 'light' || sys === 'dark') androidSystemTheme = sys;
+  } catch (_) {
+    /* 旧后端无此命令：保持上一次值 */
+  }
+  return androidSystemTheme;
+}
 function resolveTheme(t) {
   if (t === 'light') return 'light';
-  if (t === 'system') return mediaLight.matches ? 'light' : 'dark';
+  if (t === 'system') {
+    if (window.__VELA_ANDROID__) return androidSystemTheme;
+    return mediaLight.matches ? 'light' : 'dark';
+  }
   return 'dark';
 }
 function applyTheme(resolved) {
@@ -825,10 +841,12 @@ async function onPickTheme(e) {
   if (prev === val) return;
   ST.settings.theme = val;
   renderThemeSeg();
+  if (window.__VELA_ANDROID__ && val === 'system') await syncAndroidSystemTheme();
   applyTheme(resolveTheme(val));
   const ok = await saveNow();
   if (!ok) {
     ST.settings.theme = prev;
+    if (window.__VELA_ANDROID__ && prev === 'system') await syncAndroidSystemTheme();
     applyTheme(resolveTheme(prev));
     renderThemeSeg();
     return;
@@ -1269,12 +1287,16 @@ async function poll() {
 // ---------------------------------------------------------------------------
 async function init() {
   // 外观主题：先取回当前生效值，再监听后端广播（切换设置 / 系统主题变化）
+  if (window.__VELA_ANDROID__) await syncAndroidSystemTheme();
   try {
     applyTheme(await invoke('get_theme'));
   } catch (_) {
     /* 老后端或预览环境无此命令时按默认深色 */
   }
-  listen('theme_changed', (e) => applyTheme(e.payload));
+  listen('theme_changed', (e) => {
+    applyTheme(e.payload);
+    if (window.__VELA_ANDROID__) syncAndroidSystemTheme();
+  });
   mediaLight.addEventListener('change', () => {
     if (ST && ST.settings && ST.settings.theme === 'system') applyTheme(resolveTheme('system'));
   });

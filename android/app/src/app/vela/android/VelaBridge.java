@@ -387,12 +387,14 @@ public class VelaBridge {
 
     // ------------------------------------------------------------------ 主题
 
+    private static String systemThemeOf(Configuration config) {
+        int mode = config.uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return mode == Configuration.UI_MODE_NIGHT_NO ? "light" : "dark";
+    }
+
     public String resolveTheme(String pref) {
         if ("light".equals(pref)) return "light";
-        if ("system".equals(pref)) {
-            int mode = ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-            return mode == Configuration.UI_MODE_NIGHT_NO ? "light" : "dark";
-        }
+        if ("system".equals(pref)) return systemThemeOf(ctx.getResources().getConfiguration());
         return "dark";
     }
 
@@ -402,11 +404,16 @@ public class VelaBridge {
         }
     }
 
-    /** 系统深浅色变化（Activity.onConfigurationChanged 调用） */
-    public void onSystemUiModeChanged() {
+    /** 系统深浅色变化（Activity.onConfigurationChanged 传入新配置；仅「跟随系统」会生效） */
+    public void onSystemUiModeChanged(Configuration newConfig) {
         final String resolved;
         synchronized (lock) {
-            resolved = resolveTheme(settings.optString("theme", "dark"));
+            String pref = settings.optString("theme", "dark");
+            if ("system".equals(pref)) {
+                resolved = systemThemeOf(newConfig != null ? newConfig : ctx.getResources().getConfiguration());
+            } else {
+                resolved = resolveTheme(pref);
+            }
         }
         exec.execute(new Runnable() {
             @Override
@@ -452,6 +459,10 @@ public class VelaBridge {
         switch (cmd) {
             case "get_theme":
                 return currentResolvedTheme();
+
+            case "get_system_theme":
+                // 系统当前深浅色（与外观设置无关）：Android WebView 的 prefers-color-scheme 不反映系统深浅色
+                return resolveTheme("system");
 
             case "get_state":
                 return stateDto();

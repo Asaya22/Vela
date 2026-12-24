@@ -12,6 +12,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.webkit.ValueCallback;
 import android.webkit.WebResourceRequest;
@@ -37,6 +38,7 @@ public class MainActivity extends Activity implements VelaBridge.Host {
     private WebView webView;
     private VelaBridge bridge;
     private VelaCore core;
+    private int statusBarInset = 0;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -88,9 +90,31 @@ public class MainActivity extends Activity implements VelaBridge.Host {
                 }
                 return true;
             }
+
+            @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                pushStatusInset();
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                pushStatusInset();
+            }
         });
 
         setContentView(webView);
+        // 页面铺到状态栏下方：用页面自身的底色（含浅色模式的渐变）连续覆盖顶部，标题栏由 CSS 的 --sat 顶下去
+        webView.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override
+            public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                int top = insets.getSystemWindowInsetTop();
+                if (top != statusBarInset) {
+                    statusBarInset = top;
+                    pushStatusInset();
+                }
+                return insets;
+            }
+        });
         applySystemBars(theme);
         webView.loadUrl("file:///android_asset/web/index.html");
 
@@ -162,15 +186,36 @@ public class MainActivity extends Activity implements VelaBridge.Host {
     private void applySystemBars(String theme) {
         boolean light = "light".equals(theme);
         int bg = colorForTheme(theme);
-        getWindow().setStatusBarColor(bg);
+        // 状态栏透明 + 内容延伸到状态栏下方：页面底色（浅色模式的淡蓝紫渐变）一直铺到屏幕顶部，
+        // 不再出现「状态栏纯色 vs 页面渐变」的分缝；底部导航栏保持底色。
+        getWindow().setStatusBarColor(Color.TRANSPARENT);
         getWindow().setNavigationBarColor(bg);
         View decor = getWindow().getDecorView();
         int flags = decor.getSystemUiVisibility();
+        flags |= View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN;
         int lightFlags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
         if (light) flags |= lightFlags;
         else flags &= ~lightFlags;
         decor.setSystemUiVisibility(flags);
         if (webView != null) webView.setBackgroundColor(bg);
+        pushStatusInset();
+    }
+
+    /** 把状态栏高度下发给页面（CSS 变量 --sat），由 mobile.css 给 #app 加 padding-top */
+    private void pushStatusInset() {
+        if (webView == null) return;
+        int px = statusBarInset;
+        if (px <= 0) {
+            int resId = getResources().getIdentifier("status_bar_height", "dimen", "android");
+            if (resId > 0) px = getResources().getDimensionPixelSize(resId);
+        }
+        // 页面里的 px 是 CSS px（= dp），原生拿到的是物理像素，要除以屏幕密度再传
+        float density = getResources().getDisplayMetrics().density;
+        if (density <= 0) density = 1f;
+        final String sat = String.format(java.util.Locale.US, "%.2fpx", px / density);
+        webView.evaluateJavascript(
+                "(function(){var d=document.documentElement;if(d)d.style.setProperty('--sat','" + sat + "');})()",
+                null);
     }
 
     // ------------------------------------------------------------------ Host 回调
@@ -241,8 +286,8 @@ public class MainActivity extends Activity implements VelaBridge.Host {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        // 系统深浅色切换时通知前端（仅「跟随系统」会生效）
-        bridge.onSystemUiModeChanged();
+        // 系统深浅色切换时通知前端（仅「跟随系统」会生效），直接传新配置避免读到旧 resources 配置
+        bridge.onSystemUiModeChanged(newConfig);
     }
 
     @Override
