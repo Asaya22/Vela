@@ -932,6 +932,16 @@ public class VelaCore {
         // 测速全局互斥（对齐 PC TEST_GATE）：与 testAllDelay 串行，避免共用 test_core.yaml / 内核互相踩踏
         synchronized (testLock) {
             if (connected) return queryDelay(RuleEngine.CONTROLLER_PORT, name);
+            if (keepAlive) {
+                // 保留内核直连状态下内核与控制器仍在：直接复用主内核测速（延迟测试走代理适配器，不受 Direct 模式影响），
+                // 不再另起测速内核（内核为进程内单例，running 时会拒绝启动）
+                try {
+                    return queryDelay(RuleEngine.CONTROLLER_PORT, name);
+                } catch (Throwable t) {
+                    Log.e("VelaCore", "testDelay via keep-alive core failed", t);
+                    hardStopBlocking();
+                }
+            }
             List<RuleEngine.Node> nodes = loadNodes();
             if (nodes.isEmpty()) throw new IllegalStateException("没有可用节点，请先更新订阅");
             int port = freePort();
@@ -958,6 +968,15 @@ public class VelaCore {
     public JSONObject testAllDelay() throws Exception {
         synchronized (testLock) {
             if (connected) return queryAll(RuleEngine.CONTROLLER_PORT);
+            if (keepAlive) {
+                // 同 testDelay：保活时复用主内核，失败再清掉残留状态走独立测速内核
+                try {
+                    return queryAll(RuleEngine.CONTROLLER_PORT);
+                } catch (Throwable t) {
+                    Log.e("VelaCore", "testAllDelay via keep-alive core failed", t);
+                    hardStopBlocking();
+                }
+            }
             List<RuleEngine.Node> nodes = loadNodes();
             if (nodes.isEmpty()) throw new IllegalStateException("没有可用节点，请先更新订阅");
             int port = freePort();

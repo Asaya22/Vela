@@ -462,11 +462,10 @@ function appCardHTML(a) {
   </div>`;
 }
 
-const ICONS = new Map(); // exe 路径 -> 图标 data URL（只缓存成功结果，取不到下次渲染会自动重试）
-const ICON_PENDING = new Set(); // 正在请求中的 exe 路径，避免并发重复请求
+const ICONS = new Map(); // 路径（安卓端为包名）-> 图标 data URL（只缓存成功结果，取不到下次渲染会自动重试）
+const ICON_PENDING = new Set(); // 正在请求中的路径，避免并发重复请求
 
 function hydrateAppIcons() {
-  if (window.__VELA_ANDROID__) return;
   $$('.app-avatar[data-exe]').forEach((el) => {
     const path = el.dataset.exe;
     if (!path) return;

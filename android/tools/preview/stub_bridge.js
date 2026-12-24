@@ -35,7 +35,7 @@
     settings.mode = 'allowlist';
     settings.allow_apps = [];
   }
-  var version = '0.3.0';
+  var version = '0.3.1';
 
   var listeners = {};
   function emit(name, payload) {
@@ -96,10 +96,10 @@
             if (q.get('update') === '1') {
               return resolve({
                 current: version,
-                latest: '0.3.1',
-                tag: 'android-v0.3.1',
-                name: 'Vela-Android-v0.3.1.apk',
-                url: 'https://github.com/Asaya22/Vela/releases/download/android-v0.3.1/Vela-Android-v0.3.1.apk',
+                latest: '0.3.2',
+                tag: 'android-v0.3.2',
+                name: 'Vela-Android-v0.3.2.apk',
+                url: 'https://github.com/Asaya22/Vela/releases/download/android-v0.3.2/Vela-Android-v0.3.2.apk',
                 size: 57000000,
                 digest: '',
               });

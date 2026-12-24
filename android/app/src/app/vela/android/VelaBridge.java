@@ -8,9 +8,13 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.pm.Signature;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
+import android.util.Base64;
 import android.webkit.JavascriptInterface;
 
 import org.json.JSONArray;
@@ -515,8 +519,8 @@ public class VelaBridge {
                 return installedApps();
 
             case "get_app_icon":
-                // 手机端头像使用名称首字母，不取图标
-                return null;
+                // 应用页卡片头像：传入包名，返回 PNG data URL（取不到返回 null，前端保留首字母）
+                return appIcon(args.optString("path", ""));
 
             case "reset_public_domains": {
                 JSONObject st;
@@ -938,6 +942,27 @@ public class VelaBridge {
             o.put("version", appVersion);
             o.put("data_dir", ctx.getFilesDir().getAbsolutePath());
             return o;
+        }
+    }
+
+    /** 读取应用图标并转为 PNG data URL（包名无效/已卸载/解析失败返回 null） */
+    private String appIcon(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return null;
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            Drawable d = pm.getApplicationIcon(pkg);
+            if (d == null) return null;
+            int size = 96;
+            Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bmp);
+            d.setBounds(0, 0, size, size);
+            d.draw(canvas);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, out);
+            bmp.recycle();
+            return "data:image/png;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+        } catch (Throwable t) {
+            return null;
         }
     }
 
