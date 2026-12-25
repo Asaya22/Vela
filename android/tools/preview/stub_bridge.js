@@ -35,7 +35,7 @@
     settings.mode = 'allowlist';
     settings.allow_apps = [];
   }
-  var version = '0.3.1';
+  var version = '0.3.2';
 
   var listeners = {};
   function emit(name, payload) {
@@ -74,6 +74,10 @@
           case 'get_theme': return resolve(resolveTheme(settings.theme));
           case 'get_system_theme': return resolve(sysTheme);
           case 'get_state': return resolve(state());
+          case 'get_runtime_status': return resolve({ connected: conn, message: conn ? '已连接' : '未连接' });
+          case 'get_main_expanded': return resolve(false);
+          case 'take_main_action': return resolve(null);
+          case 'tray_ready': return resolve(null);
           case 'save_settings':
             if (args.settings) {
               Object.assign(settings, JSON.parse(JSON.stringify(args.settings)));
@@ -97,10 +101,10 @@
             if (q.get('update') === '1') {
               return resolve({
                 current: version,
-                latest: '0.3.2',
-                tag: 'android-v0.3.2',
-                name: 'Vela-Android-v0.3.2.apk',
-                url: 'https://github.com/Asaya22/Vela/releases/download/android-v0.3.2/Vela-Android-v0.3.2.apk',
+                latest: '0.3.3',
+                tag: 'android-v0.3.3',
+                name: 'Vela-Android-v0.3.3.apk',
+                url: 'https://github.com/Asaya22/Vela/releases/download/android-v0.3.3/Vela-Android-v0.3.3.apk',
                 size: 57000000,
                 digest: '',
               });

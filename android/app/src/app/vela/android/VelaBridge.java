@@ -467,6 +467,16 @@ public class VelaBridge {
             case "get_state":
                 return stateDto();
 
+            case "get_runtime_status": {
+                // 轻量状态轮询（对齐 PC v0.3.2）：只回连接态与提示，不携带 settings / nodes
+                JSONObject o = new JSONObject();
+                synchronized (lock) {
+                    o.put("connected", core.isRunning());
+                    o.put("message", core.getMessage());
+                }
+                return o;
+            }
+
             case "save_settings": {
                 JSONObject incoming = args.optJSONObject("settings");
                 if (incoming == null) incoming = args;
@@ -610,6 +620,10 @@ public class VelaBridge {
                 return applyUpdate(args.optString("url", ""));
 
             // 桌面专属命令：手机端静默忽略
+            case "get_main_expanded":
+                return false;
+            case "take_main_action":
+            case "tray_ready":
             case "set_window_compact":
             case "win_minimize":
             case "win_hide":

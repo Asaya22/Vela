@@ -7,10 +7,11 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 mod tray;
 
@@ -304,6 +305,23 @@ fn write_text_atomic(path: &std::path::Path, txt: &str) -> Result<(), String> {
 
 /// 最近一次成功解析的设置：文件读坏时沿用上一次有效值，不静默回落到出厂默认
 static LAST_GOOD_SETTINGS: OnceLock<Mutex<Option<Settings>>> = OnceLock::new();
+/// 设置/节点文件缓存戳（修改时间 + 字节数）：文件未变时避免重复读盘与 JSON 解析
+static SETTINGS_CACHE_STAMP: OnceLock<Mutex<Option<(SystemTime, u64)>>> = OnceLock::new();
+static NODES_CACHE: OnceLock<Mutex<Option<(SystemTime, u64, Vec<Node>)>>> = OnceLock::new();
+/// 主窗口是否处于展开态（隐藏销毁后重建时恢复高度与前端布局）
+static MAIN_EXPANDED: AtomicBool = AtomicBool::new(false);
+/// 主窗口生命周期代次：隐藏后延迟销毁与重新显示并发时，旧销毁任务自动失效
+static MAIN_EPOCH: AtomicU64 = AtomicU64::new(0);
+/// 主窗口上次关闭前的逻辑坐标（重建时回到原位置）
+static MAIN_POS: OnceLock<Mutex<Option<(f64, f64)>>> = OnceLock::new();
+/// 主窗口重建后待前端初始化完成再执行的动作（open_settings / open_rules）
+static PENDING_MAIN_ACTION: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+fn file_stamp(path: PathBuf) -> Option<(SystemTime, u64)> {
+    fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok().map(|t| (t, m.len())))
+}
 
 fn remember_settings(s: &Settings) {
     let cell = LAST_GOOD_SETTINGS.get_or_init(|| Mutex::new(None));
@@ -313,6 +331,18 @@ fn remember_settings(s: &Settings) {
 }
 
 fn load_settings() -> Settings {
+    let stamp = file_stamp(settings_path());
+    if let Some(st) = stamp {
+        let hit = SETTINGS_CACHE_STAMP
+            .get()
+            .and_then(|m| m.lock().ok().map(|g| *g == Some(st)))
+            .unwrap_or(false);
+        if hit {
+            if let Some(last) = LAST_GOOD_SETTINGS.get().and_then(|m| m.lock().ok().and_then(|g| g.clone())) {
+                return last;
+            }
+        }
+    }
     let raw = fs::read_to_string(settings_path()).ok();
     let is_legacy = raw.as_deref().map(|t| {
         let v: serde_json::Value = serde_json::from_str(t).unwrap_or_default();
@@ -356,6 +386,12 @@ fn load_settings() -> Settings {
     // 实际生效模式由 effective_mode() 计算：白名单为空自动按黑名单模式运行
     fix_selected(&mut s, &load_nodes());
     remember_settings(&s);
+    if let Some(st) = stamp {
+        let cell = SETTINGS_CACHE_STAMP.get_or_init(|| Mutex::new(None));
+        if let Ok(mut g) = cell.lock() {
+            *g = Some(st);
+        }
+    }
     s
 }
 
@@ -415,11 +451,30 @@ fn apply_theme(app: &AppHandle) {
 }
 
 fn load_nodes() -> Vec<Node> {
+    let stamp = file_stamp(nodes_path());
+    if let Some(st) = stamp {
+        if let Some(cell) = NODES_CACHE.get() {
+            if let Ok(g) = cell.lock() {
+                if let Some((ct, cl, v)) = g.as_ref() {
+                    if *ct == st.0 && *cl == st.1 {
+                        return v.clone();
+                    }
+                }
+            }
+        }
+    }
     let txt = match fs::read_to_string(nodes_path()) {
         Ok(t) => t,
         Err(_) => return vec![],
     };
-    serde_json::from_str::<Vec<Node>>(&txt).unwrap_or_default()
+    let parsed = serde_json::from_str::<Vec<Node>>(&txt).unwrap_or_default();
+    if let Some(st) = stamp {
+        let cell = NODES_CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(mut g) = cell.lock() {
+            *g = Some((st.0, st.1, parsed.clone()));
+        }
+    }
+    parsed
 }
 
 fn save_nodes(nodes: &[Node]) -> Result<(), String> {
@@ -2708,6 +2763,18 @@ fn open_data_dir() {
     let _ = Command::new(system32_tool("explorer.exe")).arg(data_dir()).spawn();
 }
 
+#[derive(Clone, Serialize)]
+struct RuntimeStatus {
+    connected: bool,
+    message: String,
+}
+
+/// 极轻量运行状态：供主窗口定时轮询，不再反复返回完整设置与 473 条域名
+#[tauri::command]
+fn get_runtime_status(state: State<'_, AppState>) -> RuntimeStatus {
+    RuntimeStatus { connected: state.inner.connected(), message: state.inner.message() }
+}
+
 #[tauri::command]
 fn get_tray_state() -> tray::TraySnapshot {
     tray::current_snapshot()
@@ -2716,6 +2783,24 @@ fn get_tray_state() -> tray::TraySnapshot {
 #[tauri::command]
 fn get_tray_mode() -> String {
     tray::current_view_mode()
+}
+
+/// 托盘页面初始化完成握手：按需创建的托盘 WebView 等它就绪后再显示，避免空白闪烁
+#[tauri::command]
+fn tray_ready() {
+    tray::mark_ready();
+}
+
+#[tauri::command]
+fn take_main_action() -> Option<String> {
+    PENDING_MAIN_ACTION
+        .get()
+        .and_then(|m| m.lock().ok().and_then(|mut g| g.take()))
+}
+
+#[tauri::command]
+fn get_main_expanded() -> bool {
+    MAIN_EXPANDED.load(Ordering::Relaxed)
 }
 
 /// 当前生效的外观（dark / light），供主窗口与托盘 WebView 首次加载时读取
@@ -2729,15 +2814,9 @@ fn get_theme() -> String {
 fn tray_action(app: AppHandle, state: State<'_, AppState>, action: String) {
     tray::hide_panel(&app);
     match action.as_str() {
-        "show_main" => show_main(&app),
-        "show_rules" => {
-            show_main(&app);
-            let _ = app.emit("open_rules", ());
-        }
-        "settings" => {
-            show_main(&app);
-            let _ = app.emit("open_settings", ());
-        }
+        "show_main" => request_show_main(&app, None),
+        "show_rules" => request_show_main(&app, Some("open_rules")),
+        "settings" => request_show_main(&app, Some("open_settings")),
         "toggle_vpn" => {
             let inner = state.inner.clone();
             let a = app.clone();
@@ -2799,13 +2878,12 @@ fn win_minimize(app: AppHandle) {
 #[tauri::command]
 fn win_hide(app: AppHandle) {
     tray::hide_panel(&app);
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.hide();
-    }
+    hide_and_destroy_main(&app);
 }
 
 #[tauri::command]
 fn set_window_compact(app: AppHandle, compact: bool) -> Result<(), String> {
+    MAIN_EXPANDED.store(!compact, Ordering::Relaxed);
     let w = app
         .get_webview_window("main")
         .ok_or_else(|| "main window missing".to_string())?;
@@ -2823,11 +2901,120 @@ fn quit_app(app: AppHandle, state: State<'_, AppState>) {
     app.exit(0);
 }
 
-fn show_main(app: &AppHandle) {
+fn set_pending_main_action(action: Option<&str>) {
+    let cell = PENDING_MAIN_ACTION.get_or_init(|| Mutex::new(None));
+    if let Ok(mut g) = cell.lock() {
+        *g = action.map(|a| a.to_string());
+    }
+}
+
+/// 托盘 WebView：按需创建、透明无边框、置顶不占任务栏；悬停卡片与右键菜单共用
+fn build_tray_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    WebviewWindowBuilder::new(app, "tray", WebviewUrl::App("tray.html".into()))
+        .title("Vela Tray")
+        .inner_size(tray::MENU_W, tray::MENU_H)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .closable(false)
+        .visible(false)
+        .focused(false)
+        .build()
+}
+
+/// 请求显示主窗口（必要时重建）。可从任意线程调用：真正的窗口创建/显示在主线程执行。
+fn request_show_main(app: &AppHandle, action: Option<&'static str>) {
+    // 取消可能尚未执行的延迟销毁任务，并记录待执行动作（若需重建，由新页面初始化后取走）
+    MAIN_EPOCH.fetch_add(1, Ordering::SeqCst);
+    if action.is_some() {
+        set_pending_main_action(action);
+    }
+    let app_for_thread = app.clone();
+    let app_main = app.clone();
+    let _ = std::thread::spawn(move || {
+        let _ = app_for_thread.run_on_main_thread(move || {
+            show_main_now(&app_main, action);
+        });
+    });
+}
+
+fn show_main_now(app: &AppHandle, action: Option<&str>) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
+        if let Some(act) = action {
+            // 窗口与页面仍在，直接派发原有事件；同时清掉待执行队列避免重建时重复
+            let _ = app.emit(act, ());
+            set_pending_main_action(None);
+        }
+        return;
+    }
+    let settings = load_settings();
+    let resolved = resolve_theme(&settings.theme);
+    let bg = if resolved == "light" {
+        tauri::window::Color(238, 242, 249, 255)
+    } else {
+        tauri::window::Color(11, 13, 18, 255)
+    };
+    let expanded = MAIN_EXPANDED.load(Ordering::Relaxed);
+    let height = if expanded { 700.0 } else { 272.0 };
+    let mut b = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .title("VELA")
+        .inner_size(430.0, height)
+        .min_inner_size(430.0, 272.0)
+        .max_inner_size(430.0, 700.0)
+        .resizable(false)
+        .decorations(false)
+        .visible(false)
+        .shadow(true)
+        .focused(true)
+        .background_color(bg);
+    let saved_pos = MAIN_POS.get().and_then(|m| m.lock().ok().and_then(|g| *g));
+    if let Some((x, y)) = saved_pos {
+        b = b.position(x, y);
+    } else {
+        b = b.center();
+    }
+    match b.build() {
+        Ok(w) => {
+            let _ = w.set_background_color(Some(bg));
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+        Err(_) => {
+            set_pending_main_action(None);
+        }
+    }
+}
+
+/// 隐藏到托盘后释放主窗口 WebView 与渲染进程内存；再次显示时按需重建
+fn hide_and_destroy_main(app: &AppHandle) {
+    let epoch = MAIN_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
+    if let Some(w) = app.get_webview_window("main") {
+        if let Ok(p) = w.outer_position() {
+            if let Ok(scale) = w.scale_factor() {
+                let cell = MAIN_POS.get_or_init(|| Mutex::new(None));
+                if let Ok(mut g) = cell.lock() {
+                    *g = Some((p.x as f64 / scale, p.y as f64 / scale));
+                }
+            }
+        }
+        let _ = w.hide();
+        let app_late = app.clone();
+        let _ = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(24));
+            if MAIN_EPOCH.load(Ordering::SeqCst) == epoch {
+                if let Some(w) = app_late.get_webview_window("main") {
+                    let _ = w.destroy();
+                }
+            }
+        });
     }
 }
 
@@ -2885,11 +3072,11 @@ mod single_instance {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn CreateMutexW(attrs: *mut c_void, owner: i32, name: *const u16) -> *mut c_void;
-        fn FindWindowW(class: *const u16, title: *const u16) -> *mut c_void;
-        fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
-        fn IsIconic(hwnd: *mut c_void) -> i32;
-        fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
-        fn BringWindowToTop(hwnd: *mut c_void) -> i32;
+        fn CreateEventW(attrs: *mut c_void, manual: i32, initial: i32, name: *const u16) -> *mut c_void;
+        fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> *mut c_void;
+        fn SetEvent(event: *mut c_void) -> i32;
+        fn WaitForSingleObject(handle: *mut c_void, ms: u32) -> u32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
     }
 
     /// 返回 true 表示本进程是唯一实例；false 表示已有实例在运行，应退出
@@ -2904,25 +3091,40 @@ mod single_instance {
         }
     }
 
-    /// 唤醒并前置已有实例的主窗口（含最小化、隐藏到托盘的情况）
-    pub fn activate_existing() {
-        let title: Vec<u16> = "VELA\0".encode_utf16().collect();
+    /// 监听「再次启动」唤醒事件：主窗口已销毁释放内存时也能重新创建并显示
+    pub fn listen_show_event(app: tauri::AppHandle) {
         unsafe {
-            let mut hwnd = std::ptr::null_mut();
+            let name: Vec<u16> = "Local\\Vela_ShowMain\0".encode_utf16().collect();
+            let h = CreateEventW(std::ptr::null_mut(), 0, 0, name.as_ptr());
+            if h.is_null() {
+                return;
+            }
+            let h_val = h as usize;
+            std::thread::spawn(move || loop {
+                let event = h_val as *mut c_void;
+                let r = WaitForSingleObject(event, 0xFFFFFFFF);
+                if r == 0 {
+                    super::request_show_main(&app, None);
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            });
+        }
+    }
+
+    /// 唤醒并前置已有实例的主窗口（最小化或已隐藏释放时都走命名事件，由主实例重建/显示）
+    pub fn activate_existing() {
+        let name: Vec<u16> = "Local\\Vela_ShowMain\0".encode_utf16().collect();
+        unsafe {
             for _ in 0..30 {
-                hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
-                if !hwnd.is_null() {
-                    break;
+                let h = OpenEventW(0x0002, 0, name.as_ptr()); // EVENT_MODIFY_STATE
+                if !h.is_null() {
+                    SetEvent(h);
+                    CloseHandle(h);
+                    return;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            if hwnd.is_null() {
-                return;
-            }
-            let cmd = if IsIconic(hwnd) != 0 { 9 } else { 5 }; // SW_RESTORE / SW_SHOW
-            ShowWindow(hwnd, cmd);
-            BringWindowToTop(hwnd);
-            SetForegroundWindow(hwnd);
         }
     }
 }
@@ -2966,6 +3168,10 @@ fn main() {
             open_data_dir,
             get_tray_state,
             get_tray_mode,
+            tray_ready,
+            get_runtime_status,
+            take_main_action,
+            get_main_expanded,
             get_theme,
             tray_action,
             win_minimize,
@@ -2975,36 +3181,14 @@ fn main() {
         ])
         .setup(|app| {
             let handle = app.handle().clone();
+            #[cfg(windows)]
+            single_instance::listen_show_event(handle.clone());
 
             // 清理上次热重载可能残留的临时配置（含节点凭据，不能留在安装目录）
             let _ = fs::remove_file(core_dir().join("reload.yaml"));
 
-            // 托盘 WebView 窗口：常驻隐藏、透明无边框、置顶不占任务栏，
-            // 悬停卡片与右键菜单共用同一个窗口，和主窗口共享样式变量
-            let tray_win = tauri::WebviewWindowBuilder::new(
-                app,
-                "tray",
-                tauri::WebviewUrl::App("tray.html".into()),
-            )
-            .title("Vela Tray")
-            .inner_size(tray::MENU_W, tray::MENU_H)
-            .decorations(false)
-            .transparent(true)
-            .shadow(false)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .resizable(false)
-            .maximizable(false)
-            .minimizable(false)
-            .closable(false)
-            .visible(false)
-            .focused(false)
-            .build()?;
-            #[cfg(windows)]
-            {
-                let raw_hwnd = tray_win.hwnd().map(|h| h.0 as isize).unwrap_or(0);
-                tray::spawn(handle.clone(), tray_win.clone(), raw_hwnd);
-            }
+            // 托盘 WebView 不再常驻：悬停/右键时按需创建，隐藏一段时间后销毁以释放 WebView2 内存
+            tray::spawn(handle.clone());
             tray::spawn_monitor(handle.clone());
 
             // 托盘图标：默认用应用原生图标（静态）；选「线条」时为运行时自绘的
@@ -3037,7 +3221,7 @@ fn main() {
                             ..
                         } => {
                             tray::hide_panel(app);
-                            show_main(app);
+                            tray::notify_show_main();
                         }
                         TrayIconEvent::Click {
                             button: MouseButton::Right,
@@ -3070,6 +3254,9 @@ fn main() {
             if let Some(w) = app.get_webview_window("main") {
                 if !(autostart && s.start_minimized) {
                     let _ = w.show();
+                } else {
+                    // 开机自启并最小化：不保留隐藏 WebView，直接销毁释放内存
+                    let _ = w.destroy();
                 }
             }
             // 每次启动后台自动更新一次订阅（无变化静默，有变化通知）
@@ -3082,7 +3269,9 @@ fn main() {
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
-                let _ = window.hide();
+                if window.label() == "main" {
+                    hide_and_destroy_main(window.app_handle());
+                }
             }
             // 「跟随系统」时，Windows 应用深浅色切换后立即重算并广播
             tauri::WindowEvent::ThemeChanged(_) => {
@@ -3094,12 +3283,20 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("error while building application")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
+        .run(|app, event| match event {
+            tauri::RunEvent::ExitRequested { code, api, .. } => {
+                // 主窗口隐藏销毁后没有存活窗口，Tauri 默认会退出整个进程；
+                // 只拦截这种“所有窗口关闭”导致的退出（code 为 None），保留主动 quit_app 的 Some(code)。
+                if code.is_none() {
+                    api.prevent_exit();
+                }
+            }
+            tauri::RunEvent::Exit => {
                 if let Some(st) = app.try_state::<AppState>() {
                     st.inner.stop();
                 }
             }
+            _ => {}
         });
 }
 

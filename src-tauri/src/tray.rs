@@ -1,23 +1,24 @@
-//! 托盘弹窗：一个常驻隐藏的 Tauri WebView 窗口（tray.html），
+//! 托盘弹窗：按需创建的 Tauri WebView 窗口（tray.html），
 //! 同时承载「悬停卡片」和「右键菜单」两种视图；本模块只负责状态机、定位与显示/隐藏。
 //!
 //! 设计要点：
 //! - 所有托盘事件、鼠标轮询都在独立线程处理，不碰 core 锁，也不做网络/磁盘等待；
 //! - 悬停卡片延迟显示，菜单优先级最高，菜单打开期间忽略悬停事件；
 //! - 显示使用 ShowWindow(SW_SHOWNOACTIVATE)，不抢主窗口焦点；
-//! - 每秒快照（连接状态 / 模式 / 节点 / 速率）由独立监控线程产出并广播给所有窗口。
+//! - 托盘 WebView 首次悬停/右键才创建，隐藏 20 秒后销毁以释放 WebView2 内存；
+//! - 每秒快照（连接状态 / 模式 / 节点 / 速率）由监控线程产出并广播，流量来自 /traffic 流。
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::image::Image;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
-use super::{active_port, dechunk_bytes, effective_mode, load_settings, AppState, SECRET};
+use super::{active_port, effective_mode, load_settings, AppState, SECRET};
 
 /// 弹窗逻辑尺寸（CSS 像素）：悬停卡片与右键菜单分别使用更紧凑的宽度
 pub const HOVER_W: f64 = 156.0;
@@ -30,6 +31,8 @@ const HOVER_DELAY: Duration = Duration::from_millis(220);
 const HOVER_OUT_GRACE: Duration = Duration::from_millis(280);
 const MENU_ARM_DELAY: Duration = Duration::from_millis(120);
 const TICK_MS: u64 = 1000;
+/// 托盘卡片隐藏后保留 WebView 的宽限时间：短时间内再次悬停仍即时显示，超时销毁释放内存
+const TRAY_KEEP_GRACE: Duration = Duration::from_secs(20);
 
 /// 托盘图标在屏幕上的物理矩形（含中心 x 与顶部 y）
 #[derive(Clone, Copy, Debug)]
@@ -79,12 +82,59 @@ enum Msg {
     Leave,
     Menu(TrayRect),
     Hide,
+    ShowMain,
 }
 
 static TX: OnceLock<Mutex<Sender<Msg>>> = OnceLock::new();
 static WAKE: OnceLock<Mutex<Sender<()>>> = OnceLock::new();
 static SNAP: OnceLock<Mutex<TraySnapshot>> = OnceLock::new();
 static VIEW_MODE: OnceLock<Mutex<String>> = OnceLock::new();
+/// tray.html 初始化完成握手（新建窗口时等待页面 JS 就绪再显示，避免空白闪一下）
+static READY: OnceLock<(Mutex<bool>, Condvar)> = OnceLock::new();
+
+#[derive(Clone, Copy)]
+struct TrafficSample {
+    up_rate: f64,
+    down_rate: f64,
+    up_total: u64,
+    down_total: u64,
+    updated: Option<Instant>,
+}
+
+impl Default for TrafficSample {
+    fn default() -> Self {
+        Self { up_rate: 0.0, down_rate: 0.0, up_total: 0, down_total: 0, updated: None }
+    }
+}
+
+/// /traffic 流式采集线程写入的最新样本；监控线程每秒读取生成快照
+static TRAFFIC: OnceLock<Mutex<TrafficSample>> = OnceLock::new();
+
+fn ready_pair() -> &'static (Mutex<bool>, Condvar) {
+    READY.get_or_init(|| (Mutex::new(false), Condvar::new()))
+}
+
+pub fn mark_ready() {
+    let (m, cv) = ready_pair();
+    if let Ok(mut g) = m.lock() {
+        *g = true;
+        cv.notify_all();
+    }
+}
+
+fn reset_ready() {
+    let (m, _) = ready_pair();
+    if let Ok(mut g) = m.lock() {
+        *g = false;
+    }
+}
+
+fn wait_ready(timeout: Duration) {
+    let (m, cv) = ready_pair();
+    if let Ok(g) = m.lock() {
+        let _ = cv.wait_timeout_while(g, timeout, |ready| !*ready);
+    }
+}
 
 /// 当前弹窗视图（hover / menu），供 WebView 刚加载完时主动拉取，避免错过 tray_mode 事件
 pub fn current_view_mode() -> String {
@@ -301,6 +351,11 @@ pub fn notify_leave() {
 
 pub fn notify_menu(r: TrayRect) {
     send(Msg::Menu(r));
+}
+
+/// 托盘左键点击：由管理线程转到主线程创建/显示主窗口，避免在托盘回调里同步操作 WebView
+pub fn notify_show_main() {
+    send(Msg::ShowMain);
 }
 
 pub fn hide_panel(_app: &AppHandle) {
@@ -566,18 +621,52 @@ fn show_panel(
     }
 }
 
-fn hide_now(hwnd: isize) {
+fn hide_now(window: &WebviewWindow, hwnd: isize) {
     set_view_mode("hidden");
+    let _ = window.emit("tray_mode", "hidden");
     #[cfg(windows)]
     sys::show(hwnd, sys::SW_HIDE);
 }
 
-/// 启动弹窗管理线程（单实例，由 setup 调用一次）
-pub fn spawn(app: AppHandle, window: WebviewWindow, hwnd: isize) {
+/// 按需创建托盘 WebView（在主线程执行），并等待页面 JS 初始化握手后再返回
+fn ensure_window(app: &AppHandle, slot: &mut Option<WebviewWindow>, hwnd: &mut isize) -> bool {
+    if slot.is_some() {
+        return true;
+    }
+    reset_ready();
+    let (tx, rx) = mpsc::channel::<tauri::Result<WebviewWindow>>();
+    let app_main = app.clone();
+    let req = app.run_on_main_thread(move || {
+        let res = if let Some(existing) = app_main.get_webview_window("tray") {
+            Ok(existing)
+        } else {
+            super::build_tray_window(&app_main)
+        };
+        let _ = tx.send(res);
+    });
+    if req.is_err() {
+        return false;
+    }
+    let built = match rx.recv_timeout(Duration::from_millis(1500)) {
+        Ok(Ok(w)) => w,
+        _ => return false,
+    };
+    wait_ready(Duration::from_millis(900));
+    #[cfg(windows)]
+    {
+        *hwnd = built.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    }
+    *slot = Some(built);
+    true
+}
+
+/// 启动弹窗管理线程（单实例，由 setup 调用一次）；托盘 WebView 改为首次交互时按需创建
+pub fn spawn(app: AppHandle) {
     let (tx, rx) = mpsc::channel::<Msg>();
     let _ = TX.set(Mutex::new(tx));
     let _ = SNAP.set(Mutex::new(default_snapshot()));
     let _ = VIEW_MODE.set(Mutex::new("hidden".to_string()));
+    let _ = ready_pair();
 
     std::thread::spawn(move || {
         let mut mode = Mode::Hidden;
@@ -587,11 +676,20 @@ pub fn spawn(app: AppHandle, window: WebviewWindow, hwnd: isize) {
         let mut menu_opened = Instant::now();
         let mut prev_buttons = false;
         let mut last_raised = Instant::now();
+        let mut window: Option<WebviewWindow> = None;
+        let mut hwnd: isize = 0;
+        let mut destroy_at: Option<Instant> = None;
 
         loop {
             // 隐藏且无待显示的悬停卡片时不必 40 次/秒空转：拉长等待；新消息到达会立即唤醒 recv_timeout
             let wait = match (mode, pending) {
-                (Mode::Hidden, None) => Duration::from_millis(500),
+                (Mode::Hidden, None) => {
+                    if let Some(d) = destroy_at {
+                        d.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(5), Duration::from_millis(500))
+                    } else {
+                        Duration::from_millis(500)
+                    }
+                }
                 (Mode::Hidden, Some((dl, _))) => dl
                     .saturating_duration_since(Instant::now())
                     .clamp(Duration::from_millis(5), Duration::from_millis(250)),
@@ -601,7 +699,12 @@ pub fn spawn(app: AppHandle, window: WebviewWindow, hwnd: isize) {
                 Ok(Msg::Enter(r)) => {
                     anchor = r;
                     if mode == Mode::Hidden && pending.is_none() {
-                        pending = Some((Instant::now() + HOVER_DELAY, r));
+                        // 悬停计时从收到 Enter 起算；同时提前创建 WebView，尽量在 220ms 内完成就绪
+                        let entered_at = Instant::now();
+                        if window.is_none() && ensure_window(&app, &mut window, &mut hwnd) {
+                            destroy_at = None;
+                        }
+                        pending = Some((entered_at + HOVER_DELAY, r));
                     }
                 }
                 Ok(Msg::Move(r)) => {
@@ -612,26 +715,53 @@ pub fn spawn(app: AppHandle, window: WebviewWindow, hwnd: isize) {
                 }
                 Ok(Msg::Leave) => {
                     pending = None;
+                    // 快速划过托盘图标：WebView 可能已在 Enter 时预先创建但没真正显示，
+                    // 仍要启动保留期定时销毁，避免隐藏 WebView 常驻。
+                    if mode == Mode::Hidden && window.is_some() && destroy_at.is_none() {
+                        destroy_at = Some(Instant::now() + TRAY_KEEP_GRACE);
+                    }
                 }
                 Ok(Msg::Menu(r)) => {
                     anchor = r;
                     pending = None;
+                    if window.is_none() && !ensure_window(&app, &mut window, &mut hwnd) {
+                        continue;
+                    }
+                    destroy_at = None;
                     // 从悬停卡片切到菜单时先藏起来再改尺寸/位置，避免窗口可见时高度跳动
                     if mode != Mode::Hidden {
-                        hide_now(hwnd);
+                        if let Some(w) = window.as_ref() {
+                            hide_now(w, hwnd);
+                        }
                     }
                     let snap = current_snapshot();
-                    show_panel(&app, &window, hwnd, anchor, "menu", &snap);
-                    mode = Mode::Menu;
-                    menu_opened = Instant::now();
-                    last_raised = menu_opened;
+                    if let Some(w) = window.as_ref() {
+                        show_panel(&app, w, hwnd, anchor, "menu", &snap);
+                        mode = Mode::Menu;
+                        menu_opened = Instant::now();
+                        last_raised = menu_opened;
+                    }
                 }
                 Ok(Msg::Hide) => {
                     pending = None;
                     if mode != Mode::Hidden {
-                        hide_now(hwnd);
+                        if let Some(w) = window.as_ref() {
+                            hide_now(w, hwnd);
+                        }
                         mode = Mode::Hidden;
+                        destroy_at = Some(Instant::now() + TRAY_KEEP_GRACE);
                     }
+                }
+                Ok(Msg::ShowMain) => {
+                    pending = None;
+                    if mode != Mode::Hidden {
+                        if let Some(w) = window.as_ref() {
+                            hide_now(w, hwnd);
+                        }
+                        mode = Mode::Hidden;
+                        destroy_at = Some(Instant::now() + TRAY_KEEP_GRACE);
+                    }
+                    super::request_show_main(&app, None);
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -654,17 +784,40 @@ pub fn spawn(app: AppHandle, window: WebviewWindow, hwnd: isize) {
                             pending = None;
                             // 只有光标仍在托盘图标上才显示悬停卡片
                             if anchor.contains(cx, cy, 4.0) {
-                                let snap = current_snapshot();
-                                show_panel(&app, &window, hwnd, anchor, "hover", &snap);
-                                mode = Mode::Hover;
-                                last_inside = Instant::now();
-                                last_raised = last_inside;
+                                if window.is_none() && !ensure_window(&app, &mut window, &mut hwnd) {
+                                    // 创建失败：下次进入再试
+                                } else if let Some(w) = window.as_ref() {
+                                    destroy_at = None;
+                                    let snap = current_snapshot();
+                                    show_panel(&app, w, hwnd, anchor, "hover", &snap);
+                                    mode = Mode::Hover;
+                                    last_inside = now;
+                                    last_raised = now;
+                                }
+                            } else if window.is_some() && destroy_at.is_none() {
+                                // 悬停延迟结束时光标已离开（例如快速划过）：已创建的 WebView 进入保留期定时销毁
+                                destroy_at = Some(now + TRAY_KEEP_GRACE);
+                            }
+                        }
+                    }
+                    // 隐藏超时后销毁托盘 WebView，释放 WebView2 渲染/合成进程内存
+                    if mode == Mode::Hidden {
+                        if let Some(d) = destroy_at {
+                            if now >= d {
+                                destroy_at = None;
+                                if let Some(w) = window.take() {
+                                    set_view_mode("hidden");
+                                    let _ = w.destroy();
+                                    hwnd = 0;
+                                    // 给主循环一点时间移除窗口 label，避免下次立即创建时命中旧窗口
+                                    std::thread::sleep(Duration::from_millis(60));
+                                }
                             }
                         }
                     }
                 }
                 Mode::Hover => {
-                    let inside_panel = {
+                    let inside_panel = if window.is_some() {
                         #[cfg(windows)]
                         {
                             sys::window_rect(hwnd)
@@ -675,17 +828,22 @@ pub fn spawn(app: AppHandle, window: WebviewWindow, hwnd: isize) {
                         {
                             false
                         }
+                    } else {
+                        false
                     };
                     if inside_panel || anchor.contains(cx, cy, 4.0) {
                         last_inside = now;
                     } else if now.duration_since(last_inside) > HOVER_OUT_GRACE {
-                        hide_now(hwnd);
+                        if let Some(w) = window.as_ref() {
+                            hide_now(w, hwnd);
+                        }
                         mode = Mode::Hidden;
+                        destroy_at = Some(now + TRAY_KEEP_GRACE);
                     }
                 }
                 Mode::Menu => {
                     if now.duration_since(menu_opened) > MENU_ARM_DELAY {
-                        let inside_panel = {
+                        let inside_panel = if window.is_some() {
                             #[cfg(windows)]
                             {
                                 sys::window_rect(hwnd)
@@ -696,11 +854,16 @@ pub fn spawn(app: AppHandle, window: WebviewWindow, hwnd: isize) {
                             {
                                 false
                             }
+                        } else {
+                            false
                         };
                         let pressed = buttons && !prev_buttons;
                         if pressed && !inside_panel {
-                            hide_now(hwnd);
+                            if let Some(w) = window.as_ref() {
+                                hide_now(w, hwnd);
+                            }
                             mode = Mode::Hidden;
+                            destroy_at = Some(now + TRAY_KEEP_GRACE);
                         }
                     }
                 }
@@ -709,7 +872,7 @@ pub fn spawn(app: AppHandle, window: WebviewWindow, hwnd: isize) {
 
             // 可见期间周期性地重新声明置顶：全屏应用或其它置顶窗口获得焦点后会排到上面
             #[cfg(windows)]
-            if mode != Mode::Hidden && now.duration_since(last_raised) >= Duration::from_millis(200) {
+            if mode != Mode::Hidden && window.is_some() && now.duration_since(last_raised) >= Duration::from_millis(200) {
                 sys::raise_topmost(hwnd, false);
                 last_raised = now;
             }
@@ -719,41 +882,73 @@ pub fn spawn(app: AppHandle, window: WebviewWindow, hwnd: isize) {
     });
 }
 
-/// 读取控制器累计流量（短超时，仅在监控线程调用）
-fn fetch_totals() -> (u64, u64) {
-    let addr = format!("127.0.0.1:{}", active_port());
-    let Ok(mut stream) = TcpStream::connect(&addr) else {
-        return (0, 0);
-    };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
-    let req = format!(
-        "GET /connections HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
-        addr, SECRET
-    );
-    if stream.write_all(req.as_bytes()).is_err() {
-        return (0, 0);
-    }
-    let mut buf = Vec::new();
-    if stream.read_to_end(&mut buf).is_err() {
-        return (0, 0);
-    }
-    let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return (0, 0);
-    };
-    let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
-    let rest = &buf[pos + 4..];
-    // mihomo 控制器返回 Transfer-Encoding: chunked，必须先解块再解析 JSON，否则 totals 恒为 0
-    let body = if head.contains("transfer-encoding: chunked") {
-        dechunk_bytes(rest)
-    } else {
-        rest.to_vec()
-    };
-    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
-    (
-        v.get("uploadTotal").and_then(|x| x.as_u64()).unwrap_or(0),
-        v.get("downloadTotal").and_then(|x| x.as_u64()).unwrap_or(0),
-    )
+/// /traffic 流式读取线程：一条长连接持续接收 mihomo 每秒推送的速率与累计流量，
+/// 不再每秒新建 TCP 并让内核序列化全部连接明细（消除每秒几十 KB 无谓传输和 TIME_WAIT）
+fn spawn_traffic_reader() {
+    let cell = TRAFFIC.get_or_init(|| Mutex::new(TrafficSample::default()));
+    std::thread::spawn(move || loop {
+        let addr = format!("127.0.0.1:{}", active_port());
+        let socket_addr = match addr.parse() {
+            Ok(a) => a,
+            Err(_) => {
+                std::thread::sleep(Duration::from_millis(800));
+                continue;
+            }
+        };
+        if let Ok(mut stream) = TcpStream::connect_timeout(&socket_addr, Duration::from_millis(300)) {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(4)));
+            let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+            let req = format!(
+                "GET /traffic HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\n\r\n",
+                addr, SECRET
+            );
+            if stream.write_all(req.as_bytes()).is_ok() {
+                let mut raw: Vec<u8> = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            raw.extend_from_slice(&chunk[..n]);
+                            // 忽略 chunked 分块头，直接抽取流里的完整扁平 JSON 对象
+                            loop {
+                                let Some(start) = raw.iter().position(|&b| b == b'{') else {
+                                    raw.clear();
+                                    break;
+                                };
+                                let Some(end_rel) = raw[start..].iter().position(|&b| b == b'}') else {
+                                    if start > 0 {
+                                        raw.drain(..start);
+                                    }
+                                    break;
+                                };
+                                let end = start + end_rel;
+                                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw[start..=end]) {
+                                    let sample = TrafficSample {
+                                        up_rate: v.get("up").and_then(|x| x.as_f64()).unwrap_or(0.0),
+                                        down_rate: v.get("down").and_then(|x| x.as_f64()).unwrap_or(0.0),
+                                        up_total: v.get("upTotal").and_then(|x| x.as_u64()).unwrap_or(0),
+                                        down_total: v.get("downTotal").and_then(|x| x.as_u64()).unwrap_or(0),
+                                        updated: Some(Instant::now()),
+                                    };
+                                    if let Ok(mut g) = cell.lock() {
+                                        *g = sample;
+                                    }
+                                }
+                                raw.drain(..=end);
+                            }
+                            if raw.len() > 65536 {
+                                raw.clear();
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+        }
+        // 内核未启动或流断开时低频重试，不空转
+        std::thread::sleep(Duration::from_millis(800));
+    });
 }
 
 /// settings.json 的修改时间：监控线程据此判断是否需要重新读盘解析
@@ -767,9 +962,9 @@ fn settings_mtime() -> Option<std::time::SystemTime> {
 pub fn spawn_monitor(app: AppHandle) {
     let (wtx, wrx) = mpsc::channel::<()>();
     let _ = WAKE.set(Mutex::new(wtx));
+    spawn_traffic_reader();
 
     std::thread::spawn(move || {
-        let mut last: Option<(u64, u64, Instant)> = None;
         // (是否线条图标, 连接状态, 任务栏是否深色)：原生图标静态不切换，固定 (false, false, false)
         let mut last_icon: Option<(bool, bool, bool)> = None;
         let mut last_app_light = is_light_app_theme();
@@ -852,19 +1047,15 @@ pub fn spawn_monitor(app: AppHandle) {
             let (mut up_total, mut down_total) = (0u64, 0u64);
             let (mut up_rate, mut down_rate) = (0.0f64, 0.0f64);
             if connected {
-                let (u, d) = fetch_totals();
-                if let Some((lu, ld, lt)) = last {
-                    let dt = lt.elapsed().as_secs_f64();
-                    if dt > 0.05 {
-                        up_rate = u.saturating_sub(lu) as f64 / dt;
-                        down_rate = d.saturating_sub(ld) as f64 / dt;
+                if let Some(t) = TRAFFIC.get().and_then(|m| m.lock().ok().map(|g| *g)) {
+                    // 只采用 3 秒内的新鲜样本：重连瞬间不展示旧速率
+                    if t.updated.map(|u| u.elapsed() < Duration::from_secs(3)).unwrap_or(false) {
+                        up_rate = t.up_rate;
+                        down_rate = t.down_rate;
+                        up_total = t.up_total;
+                        down_total = t.down_total;
                     }
                 }
-                last = Some((u, d, Instant::now()));
-                up_total = u;
-                down_total = d;
-            } else {
-                last = None;
             }
 
             let snap = TraySnapshot {

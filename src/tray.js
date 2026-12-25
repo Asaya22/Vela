@@ -4,7 +4,7 @@ const { listen } = window.__TAURI__.event;
 const $ = (s) => document.querySelector(s);
 
 let SNAP = null;
-let MODE = 'hover';
+let MODE = 'hidden';
 
 function applyTheme(resolved) {
   document.documentElement.dataset.theme = resolved === 'light' ? 'light' : 'dark';
@@ -18,12 +18,14 @@ function fmtRate(bytesPerSec) {
 }
 
 function applyMode(mode) {
-  MODE = mode === 'menu' ? 'menu' : 'hover';
+  // 隐藏时保持隐藏态：只缓存后端推来的最新快照，不碰 DOM
+  MODE = mode === 'menu' || mode === 'hover' ? mode : 'hidden';
   document.body.dataset.mode = MODE;
+  if (MODE !== 'hidden') render();
 }
 
 function render() {
-  if (!SNAP) return;
+  if (!SNAP || MODE === 'hidden') return;
   const on = !!SNAP.connected;
   const block = SNAP.mode === 'blocklist';
   const dot = $('#hDot');
@@ -77,6 +79,11 @@ async function init() {
     applyMode(await invoke('get_tray_mode'));
   } catch (_) {
     /* 事件会继续同步视图 */
+  }
+  try {
+    await invoke('tray_ready');
+  } catch (_) {
+    /* 握手失败不影响显示 */
   }
 }
 

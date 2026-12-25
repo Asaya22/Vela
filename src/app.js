@@ -1269,7 +1269,7 @@ async function poll() {
   if (polling || !ST) return;
   polling = true;
   try {
-    const st = await invoke('get_state');
+    const st = await invoke('get_runtime_status');
     const was = ST.connected;
     ST.connected = st.connected;
     ST.message = st.message;
@@ -1380,6 +1380,34 @@ async function init() {
   renderApps();
   syncRuleInputs();
   renderSettings();
+  // 主窗口隐藏销毁后重建：恢复之前的展开态，避免 700 高窗口仍按迷你布局显示
+  try {
+    if (await invoke('get_main_expanded')) {
+      isCompact = false;
+      document.body.classList.remove('compact');
+      const btn = $('#btnExpand');
+      if (btn) {
+        btn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6" /></svg>';
+        btn.title = '收起到极简面板';
+        btn.setAttribute('aria-label', btn.title);
+      }
+    }
+  } catch (_) {
+    /* 老后端或预览环境无此命令时按默认迷你布局 */
+  }
+  // 托盘右键菜单的「设置 / 当前路由规则」在窗口重建后补执行
+  try {
+    const act = await invoke('take_main_action');
+    if (act === 'open_settings') {
+      if (isCompact) await setCompact(false);
+      switchPage('settings');
+    } else if (act === 'open_rules') {
+      if (isCompact) await setCompact(false);
+      showRulesModal();
+    }
+  } catch (_) {
+    /* ignore */
+  }
   if (!document.hidden) startPolling();
 }
 

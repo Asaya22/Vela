@@ -1,6 +1,6 @@
 [package]
 name = "vela"
-version = "0.3.0"
+version = "0.3.2"
 description = "Lightweight split-tunneling VPN client"
 edition = "2021"
 
