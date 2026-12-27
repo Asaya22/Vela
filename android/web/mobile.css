@@ -69,6 +69,9 @@ body.android #btnAndroidSettings:active { opacity: 0.7; }
 body.android #btnAndroidSettings:hover:not(.active) { background: transparent; color: var(--muted); }
 html[data-theme="light"] body.android #btnAndroidSettings.active { color: #3b6fe0; background: rgba(91, 140, 255, 0.12); }
 
+/* 应用页顶部三段模式：手机端加高按钮，更好点按 */
+body.android .mode-opt { padding: 14px 4px; }
+
 /* 弹层：底部圆角与最大高度适配手机 */
 body.android .sheet { max-height: 88%; }
 body.android .modal-mask { padding-top: 36px; }

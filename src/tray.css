@@ -76,6 +76,7 @@ body[data-mode="menu"] #menuView { display: flex; }
 }
 .h-pill.green { color: #86efac; background: rgba(52, 211, 153, 0.12); border-color: rgba(52, 211, 153, 0.3); }
 .h-pill.blue { color: #93c5fd; background: rgba(91, 140, 255, 0.15); border-color: rgba(91, 140, 255, 0.35); }
+.h-pill.cyan { color: #67e8f9; background: rgba(34, 211, 238, 0.12); border-color: rgba(34, 211, 238, 0.32); }
 .h-pill.purple { color: #c4b5fd; background: rgba(139, 92, 246, 0.13); border-color: rgba(139, 92, 246, 0.32); }
 .h-pill.yellow { color: #fde68a; background: rgba(251, 191, 36, 0.12); border-color: rgba(251, 191, 36, 0.32); }
 .h-pill.gray { color: #a3acbd; background: rgba(255, 255, 255, 0.05); border-color: rgba(255, 255, 255, 0.1); }
@@ -164,6 +165,11 @@ html[data-theme="light"] .h-pill.blue {
   color: #1d63dc;
   background: rgba(91, 140, 255, 0.14);
   border-color: rgba(91, 140, 255, 0.42);
+}
+html[data-theme="light"] .h-pill.cyan {
+  color: #0e7490;
+  background: rgba(34, 211, 238, 0.14);
+  border-color: rgba(34, 211, 238, 0.45);
 }
 html[data-theme="light"] .h-pill.purple {
   color: #6d3fe0;

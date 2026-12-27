@@ -66,7 +66,7 @@ public class VelaCore {
     private volatile boolean keepAlive = false; // 保留内核模式：已断开但内核+TUN 仍在（直连模式）
     private volatile String message = "未连接";
     private volatile String nodeName = "";
-    private volatile String mode = "blocklist";
+    private volatile String mode = "global";
     private volatile boolean cnDirect = true;
 
     // 待启动信息（connect 时由 prepareStart 填充，服务启动时读取）
@@ -74,7 +74,7 @@ public class VelaCore {
     private volatile String pendingHome;
     private volatile String[] pendingAllow = new String[0];
     private volatile String[] pendingBlock = new String[0];
-    private volatile String pendingMode = "blocklist";
+    private volatile String pendingMode = "global";
     private volatile String pendingNode = "";
     private volatile String pendingHash = "";
     private volatile String runningHash = "";
@@ -313,7 +313,7 @@ public class VelaCore {
             }
             JSONArray allow = settings.optJSONArray("allow_apps");
             JSONArray block = settings.optJSONArray("block_apps");
-            // 生效模式：白名单为空时按黑名单模式运行；不覆盖用户选择的 settings.mode
+            // 生效模式：全局应用 / 白名单为空时按黑名单模式运行；不覆盖用户选择的 settings.mode
             String effMode = RuleEngine.effectiveMode(settings);
 
             ensureGeoAssets();
@@ -327,7 +327,8 @@ public class VelaCore {
             pendingConfigPath = cfg.getAbsolutePath();
             pendingHome = dir.getAbsolutePath();
             pendingAllow = packages(allow);
-            pendingBlock = packages(block);
+            // 全局应用忽略黑名单，不向系统排除任何名单内应用
+            pendingBlock = "global".equals(effMode) ? new String[0] : packages(block);
             pendingMode = effMode;
             pendingNode = sel;
             pendingHash = sha256(cfgText);
@@ -491,7 +492,8 @@ public class VelaCore {
                 }
             }
         } else {
-            // 自身流量始终绕过 VPN，避免 mihomo 出站回环；也无需 VpnService.protect
+            // 黑名单 / 全局应用：自身流量始终绕过 VPN，避免 mihomo 出站回环；也无需 VpnService.protect
+            // 全局应用的 pendingBlock 为空，除自身外所有应用都进 VPN
             try {
                 b.addDisallowedApplication(ctx.getPackageName());
             } catch (Exception ignored) {

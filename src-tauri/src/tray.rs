@@ -55,6 +55,8 @@ impl TrayRect {
 pub struct TraySnapshot {
     pub connected: bool,
     pub mode: String,
+    /// 白名单非空时才允许从全局应用直接切回白名单（托盘菜单文案用）
+    pub can_allowlist: bool,
     pub cn_direct: bool,
     pub node: String,
     pub up_rate: f64,
@@ -66,7 +68,8 @@ pub struct TraySnapshot {
 fn default_snapshot() -> TraySnapshot {
     TraySnapshot {
         connected: false,
-        mode: "allowlist".into(),
+        mode: "global".into(),
+        can_allowlist: false,
         cn_direct: true,
         node: String::new(),
         up_rate: 0.0,
@@ -1060,8 +1063,9 @@ pub fn spawn_monitor(app: AppHandle) {
 
             let snap = TraySnapshot {
                 connected,
-                // 展示实际生效模式：白名单为空时按黑名单运行
+                // 展示实际生效模式：全局应用 / 白名单为空时按黑名单运行
                 mode: effective_mode(&settings).to_string(),
+                can_allowlist: !settings.allow_apps.is_empty(),
                 cn_direct: settings.cn_direct,
                 node: settings.selected_node.clone(),
                 up_rate,

@@ -170,6 +170,7 @@ body.connected .hs-val { color: #dbe6ff; }
 .h-pill.blue { color: #93c5fd; background: rgba(96, 165, 250, 0.11); border-color: rgba(96, 165, 250, 0.28); }
 .h-pill.purple { color: #c4b5fd; background: rgba(139, 92, 246, 0.13); border-color: rgba(139, 92, 246, 0.32); }
 .h-pill.yellow { color: #fde68a; background: rgba(251, 191, 36, 0.12); border-color: rgba(251, 191, 36, 0.32); }
+.h-pill.cyan { color: #67e8f9; background: rgba(34, 211, 238, 0.12); border-color: rgba(34, 211, 238, 0.32); }
 .h-pill.white { color: #f4f6fb; background: rgba(255, 255, 255, 0.10); border-color: rgba(255, 255, 255, 0.22); }
 .h-pill.gray { color: var(--muted); background: rgba(255, 255, 255, 0.05); border-color: var(--line); }
 /* 极简模式：仅隐藏下方区域，hero 与大面板完全一致，保证控件位置不变 */
@@ -293,7 +294,7 @@ body.pre-expand #page-home .split-card { visibility: hidden; opacity: 0; }
 .delay-chip.mid { color: #fcd34d; background: rgba(251, 191, 36, 0.09); border-color: rgba(251, 191, 36, 0.22); }
 .delay-chip.bad { color: #fca5a5; background: rgba(248, 113, 113, 0.1); border-color: rgba(248, 113, 113, 0.25); }
 .delay-chip.testing { color: #a5c4ff; background: rgba(91, 140, 255, 0.1); border-color: rgba(91, 140, 255, 0.3); }
-.empty { padding: 22px 12px; text-align: center; font-size: 12.5px; color: var(--faint); }
+.empty { padding: 22px 12px; text-align: center; font-size: 11.5px; color: var(--faint); }
 
 /* ---------------- 应用页 ---------------- */
 .banner {
@@ -305,6 +306,15 @@ body.pre-expand #page-home .split-card { visibility: hidden; opacity: 0; }
 }
 .banner svg { width: 16px; height: 16px; flex: 0 0 16px; margin-top: 1px; fill: none; stroke: var(--accent); stroke-width: 1.7; stroke-linejoin: round; }
 .banner strong { color: #dbe7ff; font-weight: 650; }
+/* 应用页：全局应用 / 白名单 / 黑名单共用 [hidden] 显隐（覆盖 .app-list、.section-head 的 display） */
+#page-apps [hidden] { display: none; }
+/* 全局提示卡与白/黑名单空态卡统一：同字号、同灰色、同高度、居中 */
+.card.empty, .global-tip {
+  min-height: 86px; padding: 16px 12px;
+  display: flex; align-items: center; justify-content: center;
+  text-align: center; font-size: 11.5px; line-height: 1.6; color: var(--faint);
+}
+.global-tip .gt-desc { line-height: 1.6; }
 
 .app-list { display: flex; flex-direction: column; gap: 5px; }
 /* 应用页左右各借 6px，让条目更宽、路径显示更多字符 */
@@ -364,13 +374,12 @@ body.pre-expand #page-home .split-card { visibility: hidden; opacity: 0; }
   background: #10131b; border: 1px solid var(--line); border-radius: 15px;
 }
 .mode-opt {
-  flex: 1 1 50%; padding: 6px 6px 5px; border-radius: 11px;
-  display: flex; flex-direction: column; align-items: center; gap: 1px;
+  flex: 1 1 33.333%; padding: 14px 4px; border-radius: 11px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
   color: var(--muted); border: 1px solid transparent;
   transition: all 0.18s;
 }
-.mode-opt strong { font-size: 12.5px; font-weight: 650; }
-.mode-opt span { font-size: 10px; color: var(--faint); white-space: nowrap; }
+.mode-opt strong { font-size: 12.5px; font-weight: 650; line-height: 1.35; white-space: nowrap; }
 .mode-opt:hover { color: #c7d2e8; }
 .mode-opt.active {
   color: #fff;
@@ -809,6 +818,11 @@ html[data-theme="light"] .h-pill.yellow {
   color: #b45309;
   background: rgba(251, 191, 36, 0.17);
   border-color: rgba(251, 191, 36, 0.5);
+}
+html[data-theme="light"] .h-pill.cyan {
+  color: #0e7490;
+  background: rgba(34, 211, 238, 0.14);
+  border-color: rgba(34, 211, 238, 0.45);
 }
 html[data-theme="light"] .h-pill.white {
   color: #1c2740;

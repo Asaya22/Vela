@@ -152,7 +152,7 @@ foreach ($d in $dexEntries) {
     $es = $entry.Open(); $es.Write($dexBytes, 0, $dexBytes.Length); $es.Close()
     Write-Host ("   " + $d.Name + " " + $dexBytes.Length + " bytes")
 }
-foreach ($abi in @('arm64-v8a', 'armeabi-v7a')) {
+foreach ($abi in @('arm64-v8a')) {
     $so = Join-Path $aarDir "jni\$abi\libgojni.so"
     if (-not (Test-Path $so)) { throw "clash.aar missing $abi/libgojni.so" }
     $entryName = "lib/$abi/libgojni.so"

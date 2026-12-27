@@ -28,14 +28,15 @@ function render() {
   if (!SNAP || MODE === 'hidden') return;
   const on = !!SNAP.connected;
   const block = SNAP.mode === 'blocklist';
+  const global = SNAP.mode === 'global';
   const dot = $('#hDot');
   dot.className = 'h-dot' + (on ? ' on' : '');
   $('#hState').textContent = on ? '已连接' : '未连接';
   $('#hNode').textContent = SNAP.node || '未选择线路';
   const ruleOn = !!SNAP.cn_direct;
   const pillMode = $('#hPillMode');
-  pillMode.textContent = block ? '黑名单' : '白名单';
-  pillMode.className = 'h-pill ' + (!on ? 'gray' : (block ? 'blue' : 'green'));
+  pillMode.textContent = global ? '全局应用' : block ? '黑名单' : '白名单';
+  pillMode.className = 'h-pill ' + (!on ? 'gray' : (global ? 'cyan' : (block ? 'blue' : 'green')));
   const pillRule = $('#hPillRule');
   pillRule.textContent = ruleOn ? '国内直连' : '全局代理';
   pillRule.className = 'h-pill ' + (ruleOn ? 'yellow' : 'purple');
@@ -44,7 +45,9 @@ function render() {
   $('#hDown').textContent = on ? fmtRate(SNAP.down_rate || 0) : '—';
 
   $('#mToggle').textContent = on ? '断开连接' : '连接 VPN';
-  $('#mMode').textContent = block ? '切换为白名单' : '切换为黑名单';
+  $('#mMode').textContent = global
+    ? (SNAP.can_allowlist ? '切换为白名单' : '切换为黑名单')
+    : (block ? '切换为全局应用' : '切换为黑名单');
 }
 
 function bind() {

@@ -66,24 +66,22 @@
       <!-- 应用页 -->
       <section class="page" id="page-apps" hidden>
         <div class="mode-seg" id="modeSeg">
-          <button class="mode-opt" data-mode="allowlist">
-            <strong>白名单</strong>
-            <span>仅名单内应用通过 VPN 流量</span>
-          </button>
-          <button class="mode-opt" data-mode="blocklist">
-            <strong>黑名单</strong>
-            <span>仅名单内应用不通过 VPN 流量</span>
-          </button>
+          <button class="mode-opt" data-mode="allowlist"><strong>白名单模式</strong></button>
+          <button class="mode-opt" data-mode="blocklist"><strong>黑名单模式</strong></button>
+          <button class="mode-opt" data-mode="global"><strong>全局应用模式</strong></button>
         </div>
         <div class="banner">
           <svg viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z" /></svg>
           <div id="appsBanner"></div>
         </div>
-        <div class="section-head">
+        <div class="section-head" id="appsHead">
           <span class="section-title"><span id="appsTitle">白名单</span> <em id="appCount">0</em></span>
           <button class="link-btn" id="btnAddApp">+ 添加应用</button>
         </div>
         <div id="appList" class="app-list"></div>
+        <div class="card global-tip" id="appsGlobalTip" hidden>
+          <div class="gt-desc">如需按应用自定义分流，请切回「白名单模式」或「黑名单模式」。</div>
+        </div>
         <div class="hint-line" id="appsHint"></div>
       </section>
 

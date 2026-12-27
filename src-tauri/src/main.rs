@@ -94,7 +94,7 @@ fn default_true() -> bool {
 }
 
 fn default_mode() -> String {
-    "allowlist".into()
+    "global".into()
 }
 
 fn default_theme() -> String {
@@ -111,7 +111,7 @@ struct Settings {
     subscription_url: String,
     #[serde(default)]
     selected_node: String,
-    /// "allowlist" 按白名单走 VPN；"blocklist" 按黑名单排除直连
+    /// "allowlist" 按白名单走 VPN；"blocklist" 按黑名单排除直连；"global" 全局应用：忽略两份名单，所有应用都走 VPN
     #[serde(default = "default_mode")]
     mode: String,
     /// 白名单：允许走 VPN 的应用（用户目录保存，不进仓库）
@@ -270,12 +270,12 @@ fn load_default_domain_file(file: &str) -> Vec<String> {
 }
 
 /// 出厂默认设置：不含任何本机路径与预置名单（黑/白名单均为空）。
-/// 白名单为空时客户端按黑名单模式运行（空黑名单 = 不做应用过滤，所有应用走 VPN）。
+/// 两份名单均为空时默认进入「全局应用模式」：不按应用分流，所有应用都走 VPN。
 fn default_settings() -> Settings {
     Settings {
         subscription_url: String::new(),
         selected_node: String::new(),
-        mode: "blocklist".into(),
+        mode: "global".into(),
         allow_apps: vec![],
         block_apps: vec![],
         legacy_apps: vec![],
@@ -382,6 +382,12 @@ fn load_settings() -> Settings {
         }
         let _ = save_settings_file(&s);
     }
+    // 两份名单均为空时统一进入全局应用模式：
+    // 旧版本默认 mode 为 blocklist（白名单为空时也按黑名单运行），升级后首次加载自动迁移一次
+    if s.mode != "global" && s.allow_apps.is_empty() && s.block_apps.is_empty() {
+        s.mode = "global".into();
+        let _ = save_settings_file(&s);
+    }
     // mode 保留用户选择的名单（白名单为空时也允许进入白名单编辑）；
     // 实际生效模式由 effective_mode() 计算：白名单为空自动按黑名单模式运行
     fix_selected(&mut s, &load_nodes());
@@ -395,10 +401,14 @@ fn load_settings() -> Settings {
     s
 }
 
-/// 实际生效的名单模式：白名单为空时自动按黑名单模式运行（空黑名单 = 不过滤，所有应用走 VPN）。
-/// `Settings::mode` 仍然保存用户选择的名单，便于非连接状态下先进白名单页添加应用。
+/// 实际生效的名单模式：
+/// - "global" 全局应用：忽略两份名单（及应用内自定义规则），所有应用都走 VPN；
+/// - 白名单为空时自动按黑名单模式运行（空黑名单 = 不过滤，所有应用走 VPN）；
+/// - `Settings::mode` 仍然保存用户选择的名单，便于非连接状态下先进白名单页添加应用。
 fn effective_mode(s: &Settings) -> &'static str {
-    if s.mode == "blocklist" || s.allow_apps.is_empty() {
+    if s.mode == "global" {
+        "global"
+    } else if s.mode == "blocklist" || s.allow_apps.is_empty() {
         "blocklist"
     } else {
         "allowlist"
@@ -535,8 +545,8 @@ fn norm_processes(list: &[String]) -> Vec<String> {
 
 fn clean_settings(mut s: Settings) -> Settings {
     s.subscription_url = s.subscription_url.trim().to_string();
-    if s.mode != "blocklist" {
-        s.mode = "allowlist".into();
+    if !matches!(s.mode.as_str(), "allowlist" | "blocklist" | "global") {
+        s.mode = "global".into();
     }
     // 白名单为空时不改写 mode（保留用户选择），由 effective_mode() 决定实际生效模式
     if !matches!(s.theme.as_str(), "dark" | "light" | "system") {
@@ -780,10 +790,14 @@ fn build_rules(s: &Settings) -> Vec<String> {
         }
     }
 
-    let block = effective_mode(s) == "blocklist";
+    let mode = effective_mode(s);
+    let global = mode == "global";
+    let block = mode == "blocklist";
+    // 全局应用忽略两份名单及应用内自定义规则，不生成任何进程规则
+    let empty: Vec<AppRule> = Vec::new();
     // 当前生效名单决定应用默认出口；另一份名单的应用自定义规则同样保留
-    let active = if block { &s.block_apps } else { &s.allow_apps };
-    let inactive = if block { &s.allow_apps } else { &s.block_apps };
+    let active = if global { &empty } else if block { &s.block_apps } else { &s.allow_apps };
+    let inactive = if global { &empty } else if block { &s.allow_apps } else { &s.block_apps };
 
     // 去重后的进程级自定义规则（当前名单优先）
     struct ProcRule {
@@ -846,8 +860,8 @@ fn build_rules(s: &Settings) -> Vec<String> {
         rules.push("GEOIP,CN,DIRECT,no-resolve".into());
     }
 
-    // 4) 应用默认出口兜底
-    if block {
+    // 4) 应用默认出口兜底（黑名单 / 全局应用均让所有应用走 VPN）
+    if block || global {
         rules.push("MATCH,PROXY".into());
     } else {
         for p in &active_procs {
@@ -858,8 +872,11 @@ fn build_rules(s: &Settings) -> Vec<String> {
     rules
 }
 
-/// 是否真的需要按进程反查：两份名单均为空时 build_rules 不会生成任何 PROCESS-NAME 规则
+/// 是否真的需要按进程反查：两份名单均为空、或全局应用模式下 build_rules 不会生成任何 PROCESS-NAME 规则
 fn has_process_rules(s: &Settings) -> bool {
+    if effective_mode(s) == "global" {
+        return false;
+    }
     !s.allow_apps.is_empty() || !s.block_apps.is_empty()
 }
 
@@ -2840,15 +2857,13 @@ fn tray_action(app: AppHandle, state: State<'_, AppState>, action: String) {
             let a = app.clone();
             std::thread::spawn(move || {
                 let mut s = load_settings();
-                // 按实际生效模式切换；白名单为空时无法切到白名单，保持黑名单
-                if effective_mode(&s) == "blocklist" {
-                    if s.allow_apps.is_empty() {
-                        return;
-                    }
-                    s.mode = "allowlist".into();
-                } else {
-                    s.mode = "blocklist".into();
-                }
+                // 按实际生效模式循环切换：白名单 → 黑名单 → 全局应用 → 白名单（白名单为空时跳过白名单）
+                let next = match effective_mode(&s) {
+                    "allowlist" => "blocklist",
+                    "blocklist" => "global",
+                    _ => if s.allow_apps.is_empty() { "blocklist" } else { "allowlist" },
+                };
+                s.mode = next.into();
                 let _ = apply_settings(s, &inner);
                 let _ = a.emit("tray_state_changed", ());
                 tray::wake_monitor(&a);
@@ -3405,5 +3420,36 @@ mod tests {
         let pos = rules.iter().position(|r| r == "PROCESS-NAME,DownloadSDKServer.exe,DIRECT").unwrap();
         let last = rules.iter().position(|r| r == "MATCH,PROXY").unwrap();
         assert!(pos < last);
+    }
+
+    #[test]
+    fn global_mode_ignores_app_lists_and_custom_rules() {
+        let mut s = default_settings();
+        s.mode = "allowlist".into();
+        s.allow_apps.push(AppRule {
+            id: "a".into(),
+            name: "白名单应用".into(),
+            exe: "C:\\A\\keep.exe".into(),
+            processes: vec!["keep.exe".into()],
+            direct_domains: vec!["direct.example.com".into()],
+            proxy_domains: vec![],
+        });
+        s.block_apps.push(AppRule {
+            id: "b".into(),
+            name: "黑名单应用".into(),
+            exe: "C:\\B\\skip.exe".into(),
+            processes: vec!["skip.exe".into()],
+            direct_domains: vec![],
+            proxy_domains: vec!["proxy.example.com".into()],
+        });
+        // 全局应用：两份名单及自定义域名规则全部忽略，所有应用走 VPN
+        s.mode = "global".into();
+        assert_eq!(effective_mode(&s), "global");
+        assert!(!has_process_rules(&s));
+        let rules = build_rules(&s);
+        assert!(!rules.iter().any(|r| r.contains("PROCESS-NAME")), "{rules:?}");
+        assert!(!rules.iter().any(|r| r.contains("direct.example.com") || r.contains("proxy.example.com")), "{rules:?}");
+        assert!(rules.iter().any(|r| r == "MATCH,PROXY"), "{rules:?}");
+        assert!(generate_config(&s, &[]).contains("find-process-mode: off"));
     }
 }

@@ -416,24 +416,26 @@ public final class RuleEngine {
     }
 
     /**
-     * 实际生效的名单模式（与桌面端 effective_mode 一致）：settings.mode 只保存用户选择的名单，
-     * 白名单为空时按黑名单模式运行（空黑名单 = 不过滤，所有应用走 VPN 流量）。
+     * 实际生效的模式（与桌面端 effective_mode 一致）：
+     * "global" 全局应用忽略两份名单；settings.mode 只保存用户选择，白名单为空时按黑名单模式运行（空黑名单 = 不过滤，所有应用走 VPN）。
      */
     public static String effectiveMode(JSONObject s) {
-        if (s == null) return "blocklist";
+        if (s == null) return "global";
+        String mode = s.optString("mode", "global");
+        if ("global".equals(mode)) return "global";
         JSONArray allow = s.optJSONArray("allow_apps");
-        if ("blocklist".equals(s.optString("mode", "allowlist")) || allow == null || allow.length() == 0) {
+        if ("blocklist".equals(mode) || allow == null || allow.length() == 0) {
             return "blocklist";
         }
         return "allowlist";
     }
 
     /**
-     * 是否真的需要按进程反查（对齐 PC v0.3.0 的 P5 / has_process_rules）：
-     * 两份名单规范化后都为空时 buildRules 不会生成任何 PROCESS-NAME 规则，无需让内核逐连接做进程匹配。
+     * 是否真的需要按进程反查（对齐 PC has_process_rules）：两份名单均为空、或全局应用模式下 buildRules 不会生成任何进程规则。
      */
     public static boolean hasProcessRules(JSONObject s) {
         if (s == null) return false;
+        if ("global".equals(effectiveMode(s))) return false;
         return normApps(s.optJSONArray("allow_apps")).length() > 0
                 || normApps(s.optJSONArray("block_apps")).length() > 0;
     }
@@ -452,9 +454,12 @@ public final class RuleEngine {
         rules.add("IP-CIDR6,fe80::/10,DIRECT,no-resolve");
         rules.add("GEOSITE,private,DIRECT");
 
-        boolean block = "blocklist".equals(effectiveMode(s));
-        JSONArray activeArr = s.optJSONArray(block ? "block_apps" : "allow_apps");
-        JSONArray inactiveArr = s.optJSONArray(block ? "allow_apps" : "block_apps");
+        String eff = effectiveMode(s);
+        boolean global = "global".equals(eff);
+        boolean block = "blocklist".equals(eff);
+        // 全局应用忽略两份名单及应用内自定义规则，不生成任何进程规则
+        JSONArray activeArr = global ? null : s.optJSONArray(block ? "block_apps" : "allow_apps");
+        JSONArray inactiveArr = global ? null : s.optJSONArray(block ? "allow_apps" : "block_apps");
         JSONArray active = activeArr != null ? activeArr : new JSONArray();
         JSONArray inactive = inactiveArr != null ? inactiveArr : new JSONArray();
 
@@ -516,8 +521,8 @@ public final class RuleEngine {
             rules.add("GEOSITE,cn,DIRECT");
             rules.add("GEOIP,CN,DIRECT,no-resolve");
         }
-        // 4) 应用默认出口兜底
-        if (block) {
+        // 4) 应用默认出口兜底（黑名单 / 全局应用均让所有应用走 VPN）
+        if (block || global) {
             rules.add("MATCH,PROXY");
         } else {
             // Android 由 VpnService 的 addAllowedApplication 在系统层按 UID 过滤，进入 TUN 的只有白名单应用；

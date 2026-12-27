@@ -87,6 +87,12 @@ public class VelaBridge {
         this.appVersion = readVersionName(this.ctx);
         this.core = VelaCore.get(this.ctx);
         load();
+        bgExec.execute(new Runnable() {
+            @Override
+            public void run() {
+                cleanupStaleUpdateCache();
+            }
+        });
         core.addListener(new VelaCore.Listener() {
             @Override
             public void onTrayState(JSONObject snapshot) {
@@ -101,6 +107,43 @@ public class VelaBridge {
             }
         });
         autoUpdateSubscription();
+    }
+
+    /**
+     * 清理缓存目录里下载过的更新包：版本不高于当前已安装版本（已装上或已过期）或无法解析的残缺包直接删除；
+     * 比当前版本新的（下载了更新但用户取消安装）保留，方便下次直接安装。
+     * 只动 cache/update，订阅与设置所在的 filesDir 完全不碰。
+     */
+    private void cleanupStaleUpdateCache() {
+        try {
+            File dir = new File(ctx.getCacheDir(), "update");
+            if (!dir.isDirectory()) return;
+            File apk = new File(dir, UpdateProvider.APK_NAME);
+            if (apk.exists()) {
+                String cachedVer = null;
+                try {
+                    PackageInfo ai = ctx.getPackageManager().getPackageArchiveInfo(apk.getAbsolutePath(), 0);
+                    if (ai != null) cachedVer = ai.versionName;
+                } catch (Throwable ignored) {
+                }
+                int[] cur = parseVer(appVersion);
+                int[] cv = parseVer(cachedVer);
+                if (cv == null || cur == null || cmpVer(cv, cur) <= 0) {
+                    //noinspection ResultOfMethodCallIgnored
+                    apk.delete();
+                }
+            }
+            File[] leftovers = dir.listFiles();
+            if (leftovers != null) {
+                for (File f : leftovers) {
+                    if (f.getName().endsWith(".part")) {
+                        //noinspection ResultOfMethodCallIgnored
+                        f.delete();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     /** 参与内核配置（热重载/冷启动判断）的设置字段 */
@@ -202,6 +245,16 @@ public class VelaBridge {
         JSONObject loaded = parseSettingsFile(settingsFile);
         if (loaded == null) loaded = parseSettingsFile(FileStore.bakOf(settingsFile));
         settings = cleanSettings(loaded == null ? new JSONObject() : loaded);
+        // 两份名单均为空时统一进入全局应用模式（与桌面端 load_settings 迁移一致）
+        if (!"global".equals(settings.optString("mode", "global"))
+                && RuleEngine.normApps(settings.optJSONArray("allow_apps")).length() == 0
+                && RuleEngine.normApps(settings.optJSONArray("block_apps")).length() == 0) {
+            try {
+                settings.put("mode", "global");
+                saveSettings();
+            } catch (Exception ignored) {
+            }
+        }
         List<RuleEngine.Node> loadedNodes = parseNodesFile(nodesFile);
         if (loadedNodes == null) loadedNodes = parseNodesFile(FileStore.bakOf(nodesFile));
         nodes = loadedNodes == null ? new ArrayList<RuleEngine.Node>() : loadedNodes;
@@ -213,7 +266,7 @@ public class VelaBridge {
         try {
             s.put("subscription_url", "");
             s.put("selected_node", "");
-            s.put("mode", "allowlist");
+            s.put("mode", "global");
             s.put("allow_apps", new JSONArray());
             s.put("block_apps", new JSONArray());
             s.put("cn_direct", true);
@@ -237,9 +290,9 @@ public class VelaBridge {
             s.put("selected_node", in.optString("selected_node", ""));
             JSONArray allow = RuleEngine.normApps(in.optJSONArray("allow_apps"));
             JSONArray block = RuleEngine.normApps(in.optJSONArray("block_apps"));
-            String mode = in.optString("mode", "allowlist");
-            if (!"blocklist".equals(mode)) mode = "allowlist";
-            // mode 只保留用户选择的名单；白名单为空时实际按黑名单模式运行（RuleEngine.effectiveMode）
+            String mode = in.optString("mode", "global");
+            if (!"allowlist".equals(mode) && !"blocklist".equals(mode) && !"global".equals(mode)) mode = "global";
+            // mode 只保留用户选择的模式；白名单为空时实际按黑名单模式运行（RuleEngine.effectiveMode）
             s.put("mode", mode);
             s.put("allow_apps", allow);
             s.put("block_apps", block);

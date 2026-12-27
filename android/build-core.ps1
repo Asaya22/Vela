@@ -29,11 +29,13 @@ if (Test-Path $out) { Remove-Item $out -Force }
 
 Push-Location (Join-Path $HERE 'core')
 try {
-    $targets = 'android/arm64,android/arm'
+    # 只打 64 位：近年的安卓机均为 arm64，32 位那份内核会让安装包体积翻倍
+    $targets = 'android/arm64'
     # -tags cmfa: skip sing-tun's Android package manager (it reads /data/system/packages.xml,
     # which is not readable by normal apps); package names come from velacore.SetUidPackages instead.
     # -tags with_gvisor: StartTun uses the gvisor stack, which must be compiled in.
-    & $gomobile bind -v "-target=$targets" -androidapi 26 -tags 'cmfa with_gvisor' -ldflags '-s -w' -o $out .
+    # -tags no_tailscale/no_zerotier/no_easytier/no_fake_tcp: Vela 只用 SSR 订阅节点，裁掉用不到的协议以缩小内核体积。
+    & $gomobile bind -v "-target=$targets" -androidapi 26 -tags 'cmfa with_gvisor no_tailscale no_zerotier no_easytier no_fake_tcp' -ldflags '-s -w' -o $out .
     if ($LASTEXITCODE -ne 0) { throw "gomobile bind failed ($LASTEXITCODE)" }
 } finally {
     Pop-Location

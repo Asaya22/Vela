@@ -104,9 +104,9 @@ function renderStatus() {
   const on = ST.connected && !connecting;
   document.body.classList.toggle('connected', on);
   const node = ST.settings.selected_node || '未选择线路';
-  // 首页胶囊显示实际生效模式：白名单为空时自动按黑名单运行
-  const effBlock = isEffectiveBlock();
-  const mode = effBlock ? '黑名单' : '白名单';
+  // 首页胶囊显示实际生效模式：全局应用优先；白名单为空时自动按黑名单运行
+  const eff = effectiveMode();
+  const mode = eff === 'global' ? '全局应用' : eff === 'blocklist' ? '黑名单' : '白名单';
   const ruleOn = !!ST.settings.cn_direct;
   const chip = $('#ruleChip');
   if (chip) {
@@ -125,7 +125,7 @@ function renderStatus() {
   pillMode.textContent = mode;
   pillRule.textContent = ruleOn ? '国内直连' : '全局代理';
   pillNode.className = 'h-pill white';
-  pillMode.className = 'h-pill ' + (!on ? 'gray' : (effBlock ? 'blue' : 'green'));
+  pillMode.className = 'h-pill ' + (!on ? 'gray' : (eff === 'global' ? 'cyan' : eff === 'blocklist' ? 'blue' : 'green'));
   pillRule.className = 'h-pill ' + (ruleOn ? 'yellow' : 'purple');
 
   if (!ST.connected && !connecting) {
@@ -359,9 +359,15 @@ async function testAllNodes() {
 // ---------------------------------------------------------------------------
 // 渲染：应用页
 // ---------------------------------------------------------------------------
+const isGlobal = () => !!ST && ST.settings.mode === 'global';
 const isBlock = () => !!ST && ST.settings.mode === 'blocklist';
-// 实际生效模式：白名单为空时自动按黑名单模式运行（settings.mode 仍保留用户选择的名单）
-const isEffectiveBlock = () => !!ST && (ST.settings.mode === 'blocklist' || !((ST.settings.allow_apps || []).length));
+// 实际生效模式：全局应用忽略两份名单；白名单为空时自动按黑名单模式运行（settings.mode 仍保留用户选择的名单）
+const effectiveMode = () => {
+  if (!ST) return 'blocklist';
+  if (ST.settings.mode === 'global') return 'global';
+  if (ST.settings.mode === 'blocklist' || !((ST.settings.allow_apps || []).length)) return 'blocklist';
+  return 'allowlist';
+};
 const activeApps = () => (isBlock() ? ST.settings.block_apps : ST.settings.allow_apps) || [];
 const publicCount = () => (ST.settings.global_direct_domains || []).length;
 const ruleModeLabel = () => (ST.settings.cn_direct ? '国内直连' : '全局代理');
@@ -381,22 +387,28 @@ function applyTrayState(s) {
 }
 
 const modeTexts = () => {
-  const common = {
-    banner: '自定义规则覆盖代理规则',
-  };
   const android = !!window.__VELA_ANDROID__;
+  // 手机面板窄：模式说明在手机端拆成两行，避免行尾只多出一个字
+  const sep = android ? '<br>' : ' · ';
+  if (isGlobal()) {
+    return {
+      banner: '所有应用均通过 VPN 流量' + sep + '已忽略白名单、黑名单与应用自定义规则',
+      title: '全局应用',
+      hint: '',
+      empty: '',
+      sheetSub: '',
+    };
+  }
   return isBlock()
     ? {
-        ...common,
-        modeDesc: '仅名单内应用不通过 VPN 流量',
+        banner: '仅名单内应用不通过 VPN 流量' + sep + '应用内自定义规则优先于代理规则',
         title: '黑名单',
         hint: '仅名单内应用不通过 VPN 流量',
         empty: '黑名单为空。当前所有应用都会走 VPN 流量；点击右上角「+ 添加应用」，勾选不希望通过 VPN 流量的程序。',
         sheetSub: '仅名单内应用不通过 VPN 流量',
       }
     : {
-        ...common,
-        modeDesc: '仅名单内应用通过 VPN 流量',
+        banner: '仅名单内应用通过 VPN 流量' + sep + '应用内自定义规则优先于代理规则',
         title: '白名单',
         hint: '仅名单内应用通过 VPN 流量',
         empty: android
@@ -409,15 +421,14 @@ const modeTexts = () => {
 function updateModeTexts() {
   if (!ST) return;
   const t = modeTexts();
-  $('#appsBanner').textContent = t.banner;
+  $('#appsBanner').innerHTML = t.banner;
   $('#appsTitle').textContent = t.title;
   $('#appsHint').textContent = t.hint;
   $('#addSheetSub').textContent = t.sheetSub;
   $$('.mode-opt').forEach((b) => {
-    const blockOpt = b.dataset.mode === 'blocklist';
-    b.classList.toggle('active', blockOpt === isBlock());
-    const span = b.querySelector('span');
-    if (span) span.textContent = blockOpt ? '仅名单内应用不通过 VPN 流量' : '仅名单内应用通过 VPN 流量';
+    const m = b.dataset.mode;
+    const active = m === 'global' ? isGlobal() : m === 'blocklist' ? isBlock() : (!isGlobal() && !isBlock());
+    b.classList.toggle('active', active);
   });
 }
 
@@ -517,6 +528,19 @@ function applyAvatarIcon(path, url) {
 function renderApps() {
   if (!ST) return;
   updateModeTexts();
+  const global = isGlobal();
+  $('#appsHead').hidden = global;
+  $('#appList').hidden = global;
+  $('#appsGlobalTip').hidden = !global;
+  $('#appsHint').hidden = false;
+  if (global) {
+    const allow = (ST.settings.allow_apps || []).length;
+    const block = (ST.settings.block_apps || []).length;
+    // 数量摘要独立放在卡片外、页面最底部（沿用底部提示行样式）
+    $('#appsHint').textContent = `白名单 ${allow} 项 · 黑名单 ${block} 项`;
+    $('#appList').innerHTML = '';
+    return;
+  }
   const apps = activeApps();
   $('#appCount').textContent = apps.length;
   if (!apps.length) {
@@ -549,7 +573,8 @@ async function switchMode(mode) {
     return;
   }
   if (ST.connected) {
-    toast(`切换为「${mode === 'blocklist' ? '黑名单模式' : '白名单模式'}」 · 连接已刷新`);
+    const names = { allowlist: '白名单', blocklist: '黑名单', global: '全局应用' };
+    toast(`切换为「${names[mode] || mode}」 · 连接已刷新`);
   }
 }
 
