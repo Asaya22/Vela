@@ -294,6 +294,14 @@ public class VelaCore {
      * 可在任意线程调用。
      */
     public String prepareStart() {
+        return prepareStart(true);
+    }
+
+    /**
+     * @param repickPorts 冷启动 / 手动重连传 true（重新探测 mixed / DNS 端口，端口被占则顺延）；
+     *                    连接中热应用配置传 false（内核当前端口沿用，避免占位漂移）
+     */
+    public String prepareStart(boolean repickPorts) {
         try {
             // 复制一份再改：loadSettings() 返回的是缓存对象，不能就地修改
             JSONObject settings = new JSONObject(loadSettings().toString());
@@ -320,7 +328,7 @@ public class VelaCore {
             File dir = ctx.getFilesDir();
             File cfg = new File(dir, "config.yaml");
             // B6：冷启动时重新探测 mixed / DNS 监听端口（7890 / 1053 被占则顺延），内核存活期间保持不变
-            RuleEngine.pickPorts();
+            if (repickPorts) RuleEngine.pickPorts();
             String cfgText = RuleEngine.generateConfig(settings, nodes);
             FileStore.writeText(cfg, cfgText);
 
@@ -661,6 +669,74 @@ public class VelaCore {
         String err = prepareStart();
         if (err != null) throw new IllegalStateException(err);
         return true;
+    }
+
+    /**
+     * 已连接状态下应用新设置（对齐 PC 的配置热刷新）：用新配置原地重建 TUN 与内核，
+     * 全程保持「已连接」状态，不再软断开让用户手动重连。配置非法/生成失败时保留旧连接不动。
+     */
+    public void applySettingsLive() {
+        bg.execute(new Runnable() {
+            @Override
+            public void run() {
+                applySettingsLiveBlocking();
+            }
+        });
+    }
+
+    private synchronized void applySettingsLiveBlocking() {
+        if (!connected) return; // 排队期间已断开：不重建
+        VelaVpnService svc = VelaVpnService.active();
+        if (svc == null) return;
+        // 先按新设置生成配置（沿用当前端口，不重选）；失败则保留旧连接
+        String err = prepareStart(false);
+        if (err != null) {
+            Log.e("VelaCore", "live apply: prepareStart failed: " + err);
+            emitTrayChanged();
+            return;
+        }
+        if (pendingHash.equals(runningHash)) {
+            // 配置指纹未变（多次保存合并后已是当前内核配置）：不重建，仅刷新展示快照
+            emitTrayChanged();
+            emitTrayState(snapshot());
+            return;
+        }
+        try {
+            // 旧内核关闭（释放旧 TUN fd 与控制器）；紧接着按新名单重建 TUN 并重启内核
+            try {
+                velacore.Velacore.stop();
+            } catch (Throwable t) {
+                Log.e("VelaCore", "live apply: stop old core failed", t);
+            }
+            ParcelFileDescriptor pfd = buildVpn(svc);
+            if (pfd == null) throw new IllegalStateException("VPN 授权被拒绝");
+            int fd = pfd.detachFd();
+            try {
+                pfd.close();
+            } catch (Exception ignored) {
+            }
+            pushPackageMap();
+            velacore.Velacore.startTun(pendingConfigPath, pendingHome, fd);
+            runningHash = pendingHash;
+            keepAlive = false;
+            connected = true;
+            message = "已连接";
+            totalUp = 0;
+            totalDown = 0;
+            idleSince = 0;
+            lastTotalTraffic = -1;
+            lastSampleAt = 0;
+            startTicker();
+            emitTrayChanged();
+            emitTrayState(snapshot());
+        } catch (Throwable t) {
+            Log.e("VelaCore", "live apply failed, dropping connection", t);
+            hardStopBlocking();
+            String m = t.getMessage();
+            message = "重连失败：" + (m == null || m.isEmpty() ? t.getClass().getSimpleName() : m);
+            emitTrayChanged();
+            emitTrayState(snapshot());
+        }
     }
 
     /** 彻底停止内核与服务（阻塞版；只能在后台线程调用） */

@@ -555,9 +555,9 @@ public class VelaBridge {
                     running = core.isRunning();
                 }
                 if (coreChanged && running) {
-                    // 规则/名单/节点设置变更：已连接时断开（保留内核模式下软断开），重连后按新配置生效；
-                    // 外观、保留内核、自动更新等不涉及内核配置的项不再触发断开
-                    host.requestDisconnect();
+                    // 规则/名单/模式/节点设置变更：已连接时不打断连接，原地按新配置重建 TUN 与内核（对齐 PC 热刷新）；
+                    // 外观、保留内核、自动更新等不涉及内核配置的项不触发
+                    core.applySettingsLive();
                 }
                 core.applyKeepSettingIfNeeded();
                 host.emit("tray_state_changed", new JSONObject().toString());
@@ -582,7 +582,7 @@ public class VelaBridge {
                     st = stateDto();
                 }
                 if (core.isRunning()) {
-                    host.requestDisconnect();
+                    core.applySettingsLive();
                 }
                 host.emit("tray_state_changed", new JSONObject().toString());
                 host.onStateChanged();
@@ -602,6 +602,9 @@ public class VelaBridge {
                     settings.put("global_direct_domains", new JSONArray(readAssetLines("rules/domains_cn.txt")));
                     saveSettings();
                     st = stateDto();
+                }
+                if (core.isRunning()) {
+                    core.applySettingsLive();
                 }
                 host.emit("tray_state_changed", new JSONObject().toString());
                 return st;

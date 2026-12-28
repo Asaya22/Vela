@@ -33,6 +33,11 @@ public class VelaVpnService extends VpnService implements VelaCore.Listener {
     private boolean foreground = false;
     private int tick = 0;
 
+    /** 当前活跃的服务实例（连接中热重建 TUN 时由 VelaCore 取用）；服务不在时为 null */
+    public static VelaVpnService active() {
+        return current;
+    }
+
     /** 给 VelaCore 创建 VPN 构建器（Builder 是 VpnService 的内部类，只能在子类里 new） */
     public Builder velaCreateBuilder() {
         return new Builder();
