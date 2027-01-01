@@ -1269,7 +1269,7 @@ function bindEvents() {
   $('#modalRules').addEventListener('click', (e) => {
     if (e.target.id === 'modalRules') $('#modalRules').hidden = true;
   });
-  $('#btnOpenData').addEventListener('click', () => invoke('open_data_dir'));
+  $('#btnOpenData').addEventListener('click', () => invoke('open_data_dir').catch((e) => toast(String(e), true)));
   $('#btnCheckUpdate').addEventListener('click', checkUpdate);
   $('#btnQuit').addEventListener('click', () => invoke('quit_app'));
 }

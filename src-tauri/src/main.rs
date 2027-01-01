@@ -2776,8 +2776,20 @@ fn set_autostart(enabled: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn open_data_dir() {
-    let _ = Command::new(system32_tool("explorer.exe")).arg(data_dir()).spawn();
+fn open_data_dir() -> Result<(), String> {
+    // explorer.exe 在 Windows 根目录（System32 的上一级），不在 System32 下；仍用绝对路径避免按 PATH 解析
+    #[cfg(windows)]
+    let explorer = system32_dir()
+        .parent()
+        .map(|w| w.join("explorer.exe"))
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows\explorer.exe"));
+    #[cfg(not(windows))]
+    let explorer = PathBuf::from("explorer.exe");
+    Command::new(explorer)
+        .arg(data_dir())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("打开数据目录失败：{}", e))
 }
 
 #[derive(Clone, Serialize)]
